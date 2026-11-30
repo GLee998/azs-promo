@@ -121,9 +121,9 @@ def test_flow():
     assert f["name"] == "Айбек Асанов" and not f["souvenir"]
     token = f["token"]
 
-    # Второй чек того же номера до выдачи: купон есть, игрушка тоже положена (одна на номер)
-    second = register("+996700111223", station="2").json()
-    assert second["entry"] and second["toy"] == "due"
+    # Один номер — один чек: второй чек тем же номером не принимается (в любой записи номера)
+    r = register("0700 111 223", station="2")
+    assert r.status_code == 409 and "один чек" in r.json()["detail"]
 
     # Клиент гасит игрушку свайпом: выдача на АЗС из QR, со временем
     r = redeem(token)
@@ -136,21 +136,17 @@ def test_flow():
     assert redeem(token).status_code == 409
     assert status(token)["toy"] == "given"
 
-    # Другая заявка этого номера: игрушка уже получена, свайпа нет
-    assert status(second["token"])["toy"] == "given_other"
-    r = redeem(second["token"])
-    assert r.status_code == 409 and "уже получена" in r.json()["detail"]
-    assert register("+996700111223").json()["toy"] == "given_other"
 
     # Неизвестный токен
     assert redeem("nope").status_code == 404
 
-    # Снятая с розыгрыша заявка: свайп недоступен
+    # Снятая с розыгрыша заявка: свайп недоступен, номер не освобождается
     other = register("+996 500 000 001").json()
     client.post(f"/api/admin/registrations/{reg_id(other['code'])}/disqualify", headers=ADMIN,
                 json={"reason": "фото не чека"})
     assert status(other["token"])["toy"] is None
     assert redeem(other["token"]).status_code == 400
+    assert register("+996 500 000 001").status_code == 409
 
     # Касса больше не существует
     assert client.get("/api/cashier/queue").status_code == 404
@@ -169,17 +165,24 @@ def test_name_required():
     assert register("+996555000602", name="Я" * 60).status_code == 200
 
 
-def test_concurrent_redeem_single_toy():
-    """Две заявки одного номера гасят одновременно на двух телефонах: игрушка выдаётся одна."""
+def test_concurrent_same_phone_single_registration():
+    """Один номер одновременно с двух телефонов: проходит ровно одна регистрация."""
     fresh_db_file()   # файловый SQLite: у каждого запроса своё соединение
-    tokens = [register("+996555000302").json()["token"] for _ in range(2)]
     results = []
-    threads = [threading.Thread(target=lambda t=t: results.append(redeem(t).status_code)) for t in tokens]
+    threads = [threading.Thread(target=lambda: results.append(register("+996555000302").status_code))
+               for _ in range(2)]
     [t.start() for t in threads]; [t.join() for t in threads]
     assert sorted(results) == [200, 409], results
-    with backend.Session(backend.engine) as db:
-        assert db.scalar(backend.select(backend.func.count()).select_from(backend.Registration)
-                         .where(backend.Registration.souvenir.is_(True))) == 1
+
+
+def test_double_redeem_single_toy():
+    """Двойной свайп одной заявки одновременно: игрушка выдаётся один раз."""
+    fresh_db_file()
+    token = register("+996555000303").json()["token"]
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(redeem(token).status_code)) for _ in range(2)]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert sorted(results) == [200, 409], results
 
 
 def test_draw():
@@ -311,7 +314,7 @@ def test_registration_rate_limits():
     """Не больше 5 попыток на номер в час и 60 регистраций с одного IP за 10 минут (B4)."""
     fresh_db()
     codes = [register("+996 555 000 777").status_code for i in range(6)]
-    assert codes[:5] == [200] * 5 and codes[5] == 429, codes  # по телефону: 5 чеков в час
+    assert codes == [200] + [409] * 4 + [429], codes  # второй чек номера — 409, шестая попытка за час — 429
     fresh_db()
     codes = [register(f"+996 555 1{i:05d}").status_code for i in range(61)]
     assert codes[:60] == [200] * 60 and codes[60] == 429, codes  # по IP: щадящий лимит (CGNAT)
@@ -540,21 +543,23 @@ def test_souvenir_stock():
         backend.SOUVENIRS = saved
 
 
-def test_draw_one_prize_per_phone():
-    """У номера много купонов, но выиграть он может один раз: среди победителей и запасных номера разные."""
+def test_draw_needs_enough_phones():
+    """Победителей 8: при 7 участниках розыгрыш не проводится, при 12 — 8 победителей и 3 запасных."""
     fresh_db()
-    for i in range(12):
-        register("+996555200001" if i < 5 else f"+9965552000{i:02d}")
+    for i in range(7):
+        register(f"+9965552000{i:02d}")
+    assert client.post("/api/admin/draw", headers=ADMIN, json={}).status_code == 400
+    for i in range(7, 12):
+        register(f"+9965552000{i:02d}")
     d = client.post("/api/admin/draw", headers=ADMIN, json={}).json()
-    phones = [w["phone"] for w in d["winners"]]
-    assert len(phones) == len(set(phones)) == 8  # 8 разных номеров: на запасных номеров не хватило
-    assert d["entries_count"] == 12
+    assert len({w["phone"] for w in d["winners"]}) == 11 and d["entries_count"] == 12
 
 
 if __name__ == "__main__":
     test_flow()
     test_name_required()
-    test_concurrent_redeem_single_toy()
+    test_concurrent_same_phone_single_registration()
+    test_double_redeem_single_toy()
     test_draw()
     test_parallel_registrations_small_pool()
     test_pool_exhausted_returns_503()
@@ -577,5 +582,5 @@ if __name__ == "__main__":
     test_adopt_legacy_db()
     test_ensure_user_from_env()
     test_souvenir_stock()
-    test_draw_one_prize_per_phone()
+    test_draw_needs_enough_phones()
     print("OK")

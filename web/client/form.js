@@ -273,16 +273,6 @@ function newReceipt() {
 }
 
 $('again').addEventListener('click', newReceipt);
-// Ещё один чек тем же номером: номер оставляем в поле, чтобы не набирать заново.
-$('another').addEventListener('click', () => {
-  const phone = $('phone').value;
-  const name = $('name').value || (state.ticket && state.ticket.name) || '';
-  newReceipt();
-  if (phone) { $('phone').value = phone; show($('phoneOk'), !!normalizePhone(phone)); }
-  if (name) $('name').value = name;
-  $('formCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-});
-
 // Клиент обновил страницу или вернулся позже: показываем его заявку снова, в любом статусе.
 // После выдачи здесь остаётся номер участника для розыгрыша. Заявку забываем, только если её нет на сервере;
 // при сбое сети токен сохраняем, заявка покажется при следующем открытии.

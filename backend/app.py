@@ -124,10 +124,11 @@ class Registration(Base):
       disqualified — снята маркетингом (дубль чека, фото не чека, возврат), купона нет;
       waiting, cancelled — только у старых заявок, когда чек подтверждал кассир.
 
-    Один номер может зарегистрировать несколько чеков: каждый чек даёт купон, игрушка — одна на номер.
+    Один номер телефона — один чек: phone_lock (уникальный) не даёт зарегистрировать второй чек тем же
+    номером, даже одновременно с двух телефонов. Снятая заявка номер не освобождает.
     souvenir_phone заполняется при выдаче (клиент провёл пальцем у кассы): уникальный индекс не даёт
-    выдать вторую игрушку на тот же номер, даже если две заявки гасят одновременно.
-    Реквизиты чека (fn, fd, fm, receipt_*), receipt_lock, phone_lock, check_purchase — от прежней схемы,
+    выдать вторую игрушку на тот же номер.
+    Реквизиты чека (fn, fd, fm, receipt_*), receipt_lock, check_purchase — от прежней схемы,
     новые заявки их не заполняют.
     """
     __tablename__ = "registrations"
@@ -546,6 +547,7 @@ def phones_with_souvenir(db: Session, phones: set[str]) -> set[str]:
     return set(db.scalars(select(Registration.souvenir_phone).where(Registration.souvenir_phone.in_(phones))))
 
 
+PHONE_TAKEN = "С этого номера чек уже зарегистрирован. Один номер телефона — один чек."
 TOY_GIVEN_OTHER = "Игрушка по этому номеру уже получена. Чек участвует в розыгрыше."
 TOY_SOLD_OUT = "Сувениры закончились. Чек участвует в розыгрыше."
 
@@ -600,6 +602,8 @@ def create_registration(
     if not phone_n:
         raise HTTPException(400, "Введите номер в формате +996 XXX XXX XXX")
     rate_limit(db, "reg_phone", phone_n, RL_REG_PHONE, REG_PHONE_WINDOW)
+    if db.scalar(select(Registration.id).where(Registration.phone == phone_n).limit(1)):
+        raise HTTPException(409, PHONE_TAKEN)
     if not consent:
         raise HTTPException(400, "Нужно согласие с правилами акции и обработкой данных")
 
@@ -614,6 +618,7 @@ def create_registration(
         token=secrets.token_urlsafe(24),
         station=clean_station(station),
         phone=phone_n,
+        phone_lock=phone_n,
         name=name,
         phone_verified=SMS_REQUIRED,
         consent_at=now(),
@@ -624,7 +629,12 @@ def create_registration(
     if SMS_REQUIRED:
         verify_sms(db, phone_n, sms_code)
     db.add(r)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Тот же номер секунду назад зарегистрировали с другого телефона.
+        db.rollback()
+        raise HTTPException(409, PHONE_TAKEN)
     return status_view(db, r)
 
 
