@@ -2,7 +2,7 @@
 // Каждый подтверждённый чек — купон в розыгрыше, сувенир выдаётся один раз на номер.
 
 const $ = id => document.getElementById(id);
-const state = { photo: null, fiscal: null, qr: null, ticket: null };
+const state = { photo: null, fiscal: null, decoding: null, qr: null, ticket: null };
 const t = (key, vars) => I18n.t(key, vars);
 const STATION = new URLSearchParams(location.search).get('azs') || '';
 const TICKET_KEY = 'karavan_ticket';
@@ -44,9 +44,10 @@ api('/api/config').then(c => {
 // Номер телефона: normalizePhone и formatPhone из phone.js.
 const { normalizePhone, formatPhone } = window.Phone;
 
-// QR-код фискального чека. Кыргызская ККМ онлайн ведёт на сервис ГНС:
-//   https://tax.salyk.kg/client/api/v1/ticket?date=20261117T1030&fn_number=...&fd_number=...&fm=...&sum=900.00
-// Поддерживаем и короткую запись t=...&s=...&fn=...&i=...&fp=...
+// QR-код фискального чека. Кыргызская ККМ онлайн ведёт на сервис ГНС, сумма в тыйынах:
+//   https://tax.salyk.kg/tax-web-control/client/api/v1/ticket?date=20260618T1803&sum=39800
+//     &fn_number=...&regNumber=...&tin=...&type=3&operation_type=1&fd_number=...&fm=...
+// Поддерживаем и короткую запись t=...&s=398.00&fn=...&i=...&fp=...
 function parseReceiptQr(text) {
   if (!text || !/fn(_number)?=/.test(text)) return null;
   const query = text.includes('?') ? text.slice(text.indexOf('?') + 1) : text;
@@ -59,6 +60,8 @@ function parseReceiptQr(text) {
     sum: get('sum', 's'),
     date: get('date', 't'),
   };
+  // Сумма без точки — в тыйынах (39800 = 398.00 сом).
+  if (f.sum && /^\d+$/.test(f.sum)) f.sum = (Number(f.sum) / 100).toFixed(2);
   return f.fn && f.fd && f.fm ? f : null;
 }
 
@@ -80,13 +83,37 @@ function drawScaled(img, maxSide) {
   return c;
 }
 
-// Пробуем прочитать QR-код чека на нескольких масштабах.
-function decodeQr(img) {
+// Распознаём QR библиотекой zxing (WebAssembly): на шумных фото термочека она читает
+// там, где jsQR сдаётся. Модуль (~1 МБ) начинаем качать заранее, пока клиент читает страницу.
+// Без WebAssembly (старый браузер) или если модуль не скачался — остаётся jsQR.
+const ZX = window.ZXingWASM;
+const zxReady = ZX
+  ? Promise.resolve()
+      .then(() => ZX.prepareZXingModule({
+        overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? 'shared/vendor/' + path : prefix + path },
+        fireImmediately: true,
+      }))
+      .then(() => true, () => false)
+  : Promise.resolve(false);
+
+const imageData = c => c.getContext('2d').getImageData(0, 0, c.width, c.height);
+
+async function decodeQr(img) {
+  if (await zxReady) {
+    // Почти полное разрешение: на фото всего чека QR занимает малую часть кадра.
+    for (const side of [2400, 1200]) {
+      try {
+        const res = await ZX.readBarcodes(imageData(drawScaled(img, side)),
+          { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 });
+        const f = res.length && parseReceiptQr(res[0].text);
+        if (f) return f;
+      } catch {}
+    }
+  }
   if (typeof jsQR !== 'function') return null;
   for (const side of [1600, 1000, 700]) {
     const c = drawScaled(img, side);
-    const data = c.getContext('2d').getImageData(0, 0, c.width, c.height);
-    const res = jsQR(data.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+    const res = jsQR(imageData(c).data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
     if (res) return parseReceiptQr(res.data);
   }
   return null;
@@ -123,7 +150,13 @@ $('photo').addEventListener('change', async e => {
     $('uploadBox').classList.add('has-photo');
     $('uploadText').textContent = t('replacePhoto');
 
-    state.fiscal = decodeQr(img);
+    // Пока распознаём, клиент может выбрать другое фото: результат старого тогда не нужен.
+    state.fiscal = null;
+    const decoding = state.decoding = decodeQr(img).catch(() => null);
+    const fiscal = await decoding;
+    if (state.decoding !== decoding) return;
+    state.decoding = null;
+    state.fiscal = fiscal;
     setQr(state.fiscal ? 'qrOk' : 'qrNo');
     race('update');
     // Чек готов: следующий шаг — номер телефона.
@@ -169,6 +202,8 @@ $('form').addEventListener('submit', async e => {
   $('submit').disabled = true;
   $('submit').textContent = t('checking');
   try {
+    // Отправили, пока QR ещё распознаётся: дождёмся, иначе реквизиты чека не уйдут.
+    if (state.decoding) await state.decoding;
     const fd = new FormData();
     fd.append('phone', phone);
     fd.append('consent', 'true');
@@ -252,7 +287,7 @@ async function poll() {
 function newReceipt() {
   forgetTicket();
   $('form').reset();
-  Object.assign(state, { photo: null, fiscal: null, qr: null, ticket: null });
+  Object.assign(state, { photo: null, fiscal: null, decoding: null, qr: null, ticket: null });
   show($('preview'), false);
   show($('qrStatus'), false);
   show($('phoneOk'), false);

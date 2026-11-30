@@ -10,7 +10,9 @@ const digits = n => Array.from({ length: n }, (_, i) => (i === 0 ? 1 + Math.floo
 const PRICE = 450;
 
 function qrString(r) {
-  return `https://tax.salyk.kg/client/api/v1/ticket?date=${r.t}&type=3&operation_type=1&fn_number=${r.fn}&fd_number=${r.fd}&fm=${r.fp}&sum=${r.sum}`;
+  // Как на настоящих чеках ККМ (АЗС «Партнер Нефть»): сумма в тыйынах.
+  const tyiyn = Math.round(Number(r.sum) * 100);
+  return `https://tax.salyk.kg/tax-web-control/client/api/v1/ticket?date=${r.t}&sum=${tyiyn}&fn_number=${r.fn}&regNumber=0000000000287776&tin=02508201610067&type=3&operation_type=1&fd_number=${r.fd}&fm=${r.fp}`;
 }
 
 function renderReceipt(r) {
