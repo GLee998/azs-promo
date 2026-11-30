@@ -1,8 +1,8 @@
 """API акции «Караван новогодних чудес» (Partner Neft × Coca-Cola).
 
-Клиент регистрирует чек до выдачи машинки, система проверяет номер и чек по общей базе
-всех АЗС, кассир видит одобренную заявку, выдаёт машинку и отмечает выдачу. После выдачи
-номер телефона получает одну заявку на розыгрыш.
+Клиент регистрирует чек (имя, телефон, фото) и сразу получает купон на розыгрыш. Игрушку кассир
+отдаёт, когда клиент на его глазах проводит пальцем по кнопке выдачи: так выдача записывается без
+планшета на кассе. Игрушка одна на номер телефона, чеки не проверяются.
 """
 
 import csv
@@ -75,9 +75,7 @@ NOT_A_PHOTO = "Файл не похож на фото. Загрузите изо
 SMS_TTL = timedelta(minutes=10)
 SMS_RESEND = timedelta(seconds=30)
 SMS_MAX_ATTEMPTS = 5
-# Заявка, по которой машинку так и не выдали, перестаёт держать номер и чек.
-WAITING_TTL = timedelta(hours=int(os.getenv("WAITING_TTL_HOURS", "3")))
-EXPIRED_REASON = "Чек не подтвердили на кассе вовремя. Его можно зарегистрировать заново."
+NAME_MIN, NAME_MAX = 2, 60
 # Лимиты частоты. С одного IP мобильного оператора выходят многие клиенты (CGNAT), поэтому лимит
 # по IP мягкий, а строгий — по номеру телефона и на вход сотрудников.
 RL_REG_IP = int(os.getenv("RL_REG_IP", "60"))
@@ -92,7 +90,7 @@ DRAW_RESERVES = int(os.getenv("DRAW_RESERVES", "3"))  # запасные поб�
 SOUVENIRS = int(os.getenv("SOUVENIRS", "1500"))  # запас сувениров на всю акцию (п. 5.4 условий)
 # Сброс розыгрыша нужен только на тестовом стенде, в проде он выключен.
 DRAW_RESET_ALLOWED = os.getenv("DRAW_RESET_ALLOWED", "false").lower() == "true"
-# Локально сервер отдаёт и три сайта (клиент, касса, админка). В проде они живут на отдельных адресах.
+# Локально сервер отдаёт и оба сайта (клиент, админка). В проде они живут на отдельных адресах.
 SERVE_WEB = os.getenv("SERVE_WEB", "true").lower() == "true"
 
 DB_URL = _db_url()
@@ -122,16 +120,15 @@ class Registration(Base):
     """Регистрация чека.
 
     Статусы:
-      waiting      — проверки пройдены, ждёт подтверждения на кассе;
-      issued       — кассир подтвердил чек: у чека есть купон на розыгрыш, сувенир выдан или нет (souvenir);
-      cancelled    — отменена до подтверждения (кассиром или по сроку), чек свободен;
-      disqualified — снята маркетингом после подтверждения (например, возврат), чек остаётся занятым.
+      issued       — чек зарегистрирован, у него купон на розыгрыш; игрушка выдана или нет (souvenir);
+      disqualified — снята маркетингом (дубль чека, фото не чека, возврат), купона нет;
+      waiting, cancelled — только у старых заявок, когда чек подтверждал кассир.
 
-    По условиям розыгрыша один номер телефона может зарегистрировать несколько чеков: каждый чек даёт
-    купон, а сувенир выдаётся один раз на номер. receipt_lock заполнен, пока заявка действует, и
-    уникальный индекс не даёт зарегистрировать чек дважды, в том числе одновременно на двух АЗС.
-    souvenir_phone заполняется при выдаче сувенира: уникальный индекс не даёт выдать второй на тот же номер.
-    phone_lock больше не используется (раньше номер участвовал один раз).
+    Один номер может зарегистрировать несколько чеков: каждый чек даёт купон, игрушка — одна на номер.
+    souvenir_phone заполняется при выдаче (клиент провёл пальцем у кассы): уникальный индекс не даёт
+    выдать вторую игрушку на тот же номер, даже если две заявки гасят одновременно.
+    Реквизиты чека (fn, fd, fm, receipt_*), receipt_lock, phone_lock, check_purchase — от прежней схемы,
+    новые заявки их не заполняют.
     """
     __tablename__ = "registrations"
     __table_args__ = (
@@ -148,6 +145,7 @@ class Registration(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     station: Mapped[str | None] = mapped_column(String(32))
     phone: Mapped[str] = mapped_column(String(16), index=True)
+    name: Mapped[str | None] = mapped_column(String(NAME_MAX))
     phone_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -162,9 +160,9 @@ class Registration(Base):
     phone_lock: Mapped[str | None] = mapped_column(String(16), unique=True)
     receipt_lock: Mapped[str | None] = mapped_column(String(100), unique=True)
 
-    status: Mapped[str] = mapped_column(String(16), default="waiting")
-    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    issued_station: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="issued")
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # когда выдана игрушка
+    issued_station: Mapped[str | None] = mapped_column(String(32))  # АЗС выдачи (из QR на кассе)
     status_reason: Mapped[str | None] = mapped_column(Text)
     check_purchase: Mapped[bool] = mapped_column(Boolean, default=False)
     returned: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -173,25 +171,6 @@ class Registration(Base):
 
     photo: Mapped["RegistrationPhoto"] = relationship(back_populates="registration", cascade="all, delete-orphan")
     entry: Mapped["Entry | None"] = relationship(back_populates="registration", cascade="all, delete-orphan")
-
-    @property
-    def fiscal_key(self) -> str | None:
-        return f"{self.fn}/{self.fd}/{self.fm}" if self.fn and self.fd and self.fm else None
-
-    def set_fiscal(self, fn, fd, fm, source: str) -> None:
-        self.fn, self.fd, self.fm = (clean_digits(v) for v in (fn, fd, fm))
-        self.fiscal_source = source if self.fiscal_key else None
-        self.receipt_lock = self.fiscal_key
-
-    def release(self, status: str, reason: str) -> None:
-        self.status = status
-        self.status_reason = reason
-        self.phone_lock = None
-        self.receipt_lock = None
-
-    def expired(self) -> bool:
-        return self.status == "waiting" and now() - as_utc(self.created_at) > WAITING_TTL
-
 
 class RegistrationPhoto(Base):
     __tablename__ = "registration_photos"
@@ -203,7 +182,7 @@ class RegistrationPhoto(Base):
 
 
 class Entry(Base):
-    """Купон на розыгрыш: один на подтверждённый кассой чек."""
+    """Купон на розыгрыш: один на зарегистрированный чек."""
     __tablename__ = "entries"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -221,7 +200,7 @@ class Draw(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    only_checked: Mapped[bool] = mapped_column(Boolean, default=True)
+    only_checked: Mapped[bool] = mapped_column(Boolean, default=False)  # от прежней сверки с кассой
     entries_count: Mapped[int] = mapped_column()
     entries_hash: Mapped[str] = mapped_column(String(64))
     entries_snapshot: Mapped[str] = mapped_column(Text)  # номера участников через перевод строки
@@ -263,14 +242,14 @@ class RateHit(Base):
 
 
 class StaffUser(Base):
-    """Сотрудник: кассир конкретной АЗС (role=cashier) или маркетинг (role=admin)."""
+    """Сотрудник маркетинга (role=admin). Учётки кассиров (role=cashier) остались от прежней схемы и никуда не пускают."""
     __tablename__ = "staff_users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     login: Mapped[str] = mapped_column(String(32), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(8))
-    station: Mapped[str | None] = mapped_column(String(32))  # АЗС кассира; выдача отмечается на неё
+    station: Mapped[str | None] = mapped_column(String(32))  # АЗС кассира (прежняя схема)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -285,7 +264,7 @@ class StaffSession(Base):
 
 
 class AuditLog(Base):
-    """Журнал действий сотрудников: кто выдал игрушку, отменил или снял заявку, провёл розыгрыш."""
+    """Журнал действий сотрудников: кто снял или вернул заявку, провёл розыгрыш."""
     __tablename__ = "audit_log"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -310,13 +289,6 @@ def get_db():
 
 # ---------- утилиты ----------
 
-def clean_digits(v) -> str | None:
-    if v is None:
-        return None
-    v = "".join(ch for ch in str(v) if ch.isdigit())
-    return v or None
-
-
 def normalize_phone(raw: str) -> str | None:
     """Кыргызский номер: +996 XXX XXX XXX. Принимаем и местную запись 0XXX XXX XXX."""
     d = "".join(ch for ch in raw if ch.isdigit())
@@ -331,11 +303,6 @@ def normalize_phone(raw: str) -> str | None:
     if len(d) == 9 and not raw.strip().startswith("+"):
         d = "996" + d
     return "+" + d if len(d) == 12 and d.startswith("996") else None
-
-
-def mask_phone(phone: str) -> str:
-    # +996 555 *** 456 — кассиру хватает, чтобы сверить с телефоном клиента.
-    return f"{phone[:4]} {phone[4:7]} *** {phone[-3:]}"
 
 
 def clean_station(v: str | None) -> str | None:
@@ -482,13 +449,6 @@ def current_staff(authorization: str = Header(default=""), db: Session = Depends
     return user
 
 
-def require_cashier(user: StaffUser = Depends(current_staff)) -> StaffUser:
-    # Маркетинг тоже может работать в кассовом интерфейсе своей учёткой.
-    if user.role not in ("cashier", "admin"):
-        raise HTTPException(403, NO_ACCESS)
-    return user
-
-
 def require_admin(user: StaffUser = Depends(current_staff)) -> StaffUser:
     if user.role != "admin":
         raise HTTPException(403, NO_ACCESS)
@@ -546,10 +506,6 @@ def sms_send(body: SmsRequest, request: Request, db: Session = Depends(get_db)):
     if not phone:
         raise HTTPException(400, "Введите номер в формате +996 XXX XXX XXX")
     rate_limit(db, "sms_phone", phone, RL_REG_PHONE, REG_PHONE_WINDOW)
-    # Не тратим SMS на номер, который уже получил машинку.
-    taken = db.scalar(select(Registration).where(Registration.phone_lock == phone))
-    if taken and not taken.expired():
-        raise HTTPException(409, phone_taken_message(taken))
     row = db.get(SmsCode, phone)
     if row and now() - as_utc(row.sent_at) < SMS_RESEND:
         raise HTTPException(429, "Код уже отправлен. Повторить можно через 30 секунд.")
@@ -576,40 +532,6 @@ def verify_sms(db: Session, phone: str, code: str) -> None:
     db.delete(row)
 
 
-def release_all_expired(db: Session) -> int:
-    """Одним запросом освобождаем номер и чек у всех заявок, по которым игрушку не выдали за WAITING_TTL.
-
-    Возвращает число освобождённых заявок. Объекты, уже загруженные в сессию, не обновляются,
-    поэтому вызывать до чтения списков.
-    """
-    result = db.execute(
-        update(Registration)
-        .where(Registration.status == "waiting", Registration.created_at < now() - WAITING_TTL)
-        .values(status="cancelled", status_reason=EXPIRED_REASON, phone_lock=None, receipt_lock=None)
-        .execution_options(synchronize_session=False))
-    return result.rowcount
-
-
-def release_expired(db: Session, fiscal_key: str | None) -> None:
-    """Освобождаем чек, если его держит заявка, которую так и не подтвердили на кассе."""
-    if not fiscal_key:
-        return
-    for r in db.scalars(select(Registration).where(Registration.status == "waiting",
-                                                   Registration.receipt_lock == fiscal_key)):
-        if r.expired():
-            r.release("cancelled", EXPIRED_REASON)
-    db.flush()
-
-
-RECEIPT_TAKEN = "Этот чек уже зарегистрирован. Один чек можно зарегистрировать только один раз."
-
-
-def conflict_message(db: Session, fiscal_key: str | None) -> str:
-    if fiscal_key and db.scalar(select(Registration.id).where(Registration.receipt_lock == fiscal_key)):
-        return RECEIPT_TAKEN
-    return "Не удалось зарегистрировать чек. Попробуйте ещё раз."
-
-
 def souvenirs_given(db: Session) -> int:
     return db.scalar(select(func.count()).select_from(Registration).where(Registration.souvenir.is_(True)))
 
@@ -624,9 +546,37 @@ def phones_with_souvenir(db: Session, phones: set[str]) -> set[str]:
     return set(db.scalars(select(Registration.souvenir_phone).where(Registration.souvenir_phone.in_(phones))))
 
 
-def souvenir_due(db: Session, phone: str) -> bool:
-    """Положен ли сувенир при подтверждении чека: номер его ещё не получал и запас не исчерпан."""
-    return not phones_with_souvenir(db, {phone}) and souvenirs_left(db) > 0
+TOY_GIVEN_OTHER = "Игрушка по этому номеру уже получена. Чек участвует в розыгрыше."
+TOY_SOLD_OUT = "Сувениры закончились. Чек участвует в розыгрыше."
+
+
+def toy_state(db: Session, r: "Registration") -> str | None:
+    """Что с игрушкой по этой заявке: due — можно получить, given — выдана по ней,
+    given_other — номер уже получил по другой заявке, sold_out — запас кончился.
+    None — заявка не в розыгрыше (снята или старая отменённая)."""
+    if r.status != "issued":
+        return None
+    if r.souvenir:
+        return "given"
+    if phones_with_souvenir(db, {r.phone}):
+        return "given_other"
+    return "due" if souvenirs_left(db) > 0 else "sold_out"
+
+
+def status_view(db: Session, r: "Registration") -> dict:
+    """Экран заявки у клиента: его он показывает кассиру."""
+    return {"code": r.code, "token": r.token, "name": r.name, "status": r.status, "reason": r.status_reason,
+            "entry": r.entry.number if r.entry else None, "souvenir": r.souvenir, "toy": toy_state(db, r),
+            "station": r.station,
+            "issued_at": as_utc(r.issued_at).isoformat() if r.issued_at else None,
+            "issued_station": r.issued_station}
+
+
+def clean_name(raw: str) -> str:
+    name = " ".join(raw.split())
+    if not NAME_MIN <= len(name) <= NAME_MAX:
+        raise HTTPException(400, "Введите имя")
+    return name
 
 
 # Обработчики с базой и Pillow объявлены через def, а не async def: FastAPI выполняет их в пуле потоков.
@@ -638,17 +588,14 @@ def create_registration(
     phone: str = Form(...),
     consent: bool = Form(...),
     photo: UploadFile = File(...),
+    name: str = Form(""),
     sms_code: str = Form(""),
     station: str = Form(""),
-    fn: str = Form(""),
-    fd: str = Form(""),
-    fm: str = Form(""),
-    receipt_sum: str = Form(""),
-    receipt_date: str = Form(""),
     db: Session = Depends(get_db),
 ):
     # Лимиты проверяем до обработки фото: она самая дорогая часть запроса.
     rate_limit(db, "reg_ip", client_ip(request), RL_REG_IP, REG_IP_WINDOW)
+    name = clean_name(name)
     phone_n = normalize_phone(phone)
     if not phone_n:
         raise HTTPException(400, "Введите номер в формате +996 XXX XXX XXX")
@@ -661,68 +608,70 @@ def create_registration(
         raise HTTPException(400, "Фото слишком большое (больше 10 МБ)")
     photo_full, photo_thumb = process_photo(raw)
 
+    # Купон сразу: чек больше никто не подтверждает, сомнительные заявки маркетинг снимает в реестре.
     r = Registration(
         code=new_code(db),
         token=secrets.token_urlsafe(24),
         station=clean_station(station),
         phone=phone_n,
+        name=name,
         phone_verified=SMS_REQUIRED,
         consent_at=now(),
-        receipt_sum=receipt_sum[:16] or None,
-        receipt_date=receipt_date[:32] or None,
+        status="issued",
     )
-    # Реквизиты из QR распознаёт браузер клиента. Если QR не прочитался, их введёт кассир.
-    r.set_fiscal(fn, fd, fm, "qr")
     r.photo = RegistrationPhoto(data=photo_full, thumb=photo_thumb)
-
-    release_expired(db, r.fiscal_key)
+    r.entry = Entry()
     if SMS_REQUIRED:
         verify_sms(db, phone_n, sms_code)
     db.add(r)
-    try:
-        db.commit()
-    except IntegrityError:
-        # Уникальный индекс сработал: чек уже занят (возможно, секунду назад на другой АЗС).
-        db.rollback()
-        raise HTTPException(409, conflict_message(db, r.fiscal_key))
-    return {"code": r.code, "token": r.token, "status": r.status, "entry": None,
-            "souvenir": False, "souvenir_due": souvenir_due(db, phone_n)}
+    db.commit()
+    return status_view(db, r)
+
+
+def get_by_token(db: Session, token: str) -> Registration:
+    r = db.scalar(select(Registration).where(Registration.token == token))
+    if not r:
+        raise HTTPException(404, "Заявка не найдена")
+    return r
 
 
 @app.get("/api/registrations/status/{token}")
 def registration_status(token: str, db: Session = Depends(get_db)):
-    r = db.scalar(select(Registration).where(Registration.token == token))
-    if not r:
-        raise HTTPException(404, "Заявка не найдена")
-    if r.expired():
-        r.release("cancelled", EXPIRED_REASON)
+    return status_view(db, get_by_token(db, token))
+
+
+@app.post("/api/registrations/redeem/{token}")
+def redeem_toy(token: str, db: Session = Depends(get_db)):
+    """Клиент провёл пальцем по кнопке у кассы: записываем выдачу игрушки. Одна игрушка на номер."""
+    r = get_by_token(db, token)
+    state = toy_state(db, r)
+    if state is None:
+        raise HTTPException(400, "Заявка не участвует в акции")
+    if state == "given":
+        raise HTTPException(409, "Игрушка по этой заявке уже выдана")
+    if state == "given_other":
+        raise HTTPException(409, TOY_GIVEN_OTHER)
+    if state == "sold_out":
+        raise HTTPException(409, TOY_SOLD_OUT)
+    try:
+        # Условный UPDATE: двойной тап по одной заявке выдаёт игрушку один раз.
+        claimed = db.execute(
+            update(Registration)
+            .where(Registration.id == r.id, Registration.status == "issued", Registration.souvenir.is_(False))
+            .values(souvenir=True, souvenir_phone=r.phone, issued_at=now(), issued_station=r.station)
+            .execution_options(synchronize_session=False)).rowcount
         db.commit()
-    return {"code": r.code, "status": r.status, "reason": r.status_reason,
-            "entry": r.entry.number if r.entry else None, "souvenir": r.souvenir,
-            "souvenir_due": souvenir_due(db, r.phone) if r.status == "waiting" else None}
+    except IntegrityError:
+        # Другая заявка этого номера получила игрушку секундой раньше (уникальный souvenir_phone).
+        db.rollback()
+        raise HTTPException(409, TOY_GIVEN_OTHER)
+    if not claimed:
+        raise HTTPException(409, "Игрушка по этой заявке уже выдана")
+    db.refresh(r)
+    return status_view(db, r)
 
 
-# ---------- касса ----------
-
-def cashier_view(r: Registration, due: bool | None = None) -> dict:
-    """due — положен ли сувенир при подтверждении (для заявок, ждущих кассы)."""
-    return {
-        "id": r.id,
-        "code": r.code,
-        "created_at": as_utc(r.created_at).isoformat(),
-        "station": r.station,
-        "phone": mask_phone(r.phone),
-        "fn": r.fn, "fd": r.fd, "fm": r.fm,
-        "receipt_sum": r.receipt_sum,
-        "needs_fiscal": not r.fiscal_key,
-        "status": r.status,
-        "reason": r.status_reason,
-        "issued_station": r.issued_station,
-        "entry": r.entry.number if r.entry else None,
-        "souvenir": r.souvenir,
-        "souvenir_due": due,
-    }
-
+# ---------- вход сотрудников ----------
 
 def get_reg(db: Session, reg_id: int) -> Registration:
     r = db.get(Registration, reg_id)
@@ -738,10 +687,10 @@ class LoginBody(BaseModel):
 
 @app.post("/api/auth/login")
 def auth_login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
-    """Вход кассира или маркетинга по личному логину. Возвращает токен сессии, роль и АЗС.
+    """Вход сотрудника по личному логину. Возвращает токен сессии, роль и АЗС.
 
-    Лимит считает только неудачные попытки: в начале смены кассиры многих АЗС входят одновременно,
-    иногда с одного IP (общий NAT). Строгий лимит — на пару «IP + логин», мягкий в 10 раз — на IP.
+    Лимит считает только неудачные попытки: сотрудники могут входить одновременно с одного IP
+    (общий NAT). Строгий лимит — на пару «IP + логин», мягкий в 10 раз — на IP.
     """
     ip, login = client_ip(request), body.login.strip().lower()
     if (rate_count(db, "login_fail", f"{ip}|{login}", LOGIN_WINDOW) >= RL_LOGIN_IP
@@ -770,41 +719,8 @@ def auth_logout(authorization: str = Header(default=""), db: Session = Depends(g
 
 
 def code_matches(text: str):
-    """Код заявки без учёта пробела и регистра: кассир может набрать «123abc» или часть кода."""
+    """Код заявки без учёта пробела и регистра: можно набрать «123abc» или часть кода."""
     return func.replace(Registration.code, " ", "").contains(text.upper(), autoescape=True)
-
-
-@app.get("/api/cashier/queue")
-def cashier_queue(station: str = "", q: str = "", user: StaffUser = Depends(require_cashier),
-                  db: Session = Depends(get_db)):
-    """Заявки, ожидающие выдачи, и последние выданные, свежие сверху.
-
-    Кассир видит заявки своей АЗС и заявки без АЗС (QR без номера кассы). Заявку другой АЗС
-    находит поиском по коду с экрана клиента.
-    """
-    if release_all_expired(db):
-        db.commit()
-    station = user.station or clean_station(station)  # у кассира АЗС из учётки, маркетинг выбирает сам
-    code = "".join(q.split())
-    waiting = (select(Registration).options(selectinload(Registration.entry))
-               .where(Registration.status == "waiting").order_by(Registration.created_at.desc()))
-    if len(code) >= 3:
-        waiting = waiting.where(code_matches(code)).limit(20)
-    elif station:
-        waiting = waiting.where(or_(Registration.station == station, Registration.station.is_(None))).limit(50)
-    else:
-        waiting = waiting.limit(50)
-    recent = (select(Registration).options(selectinload(Registration.entry))
-              .where(Registration.status == "issued").order_by(Registration.issued_at.desc()).limit(10))
-    if station:
-        recent = recent.where(Registration.issued_station == station)
-    waiting = list(db.scalars(waiting))
-    # Кому положен сувенир: одним запросом по всем номерам очереди, а не по запросу на заявку.
-    got = phones_with_souvenir(db, {r.phone for r in waiting})
-    left = souvenirs_left(db)
-    return {"waiting": [cashier_view(r, r.phone not in got and left > 0) for r in waiting],
-            "recent": [cashier_view(r) for r in db.scalars(recent)],
-            "souvenirs_left": left}
 
 
 PhotoSize = Literal["full", "thumb"]
@@ -823,112 +739,51 @@ def photo_response(db: Session, reg_id: int, size: PhotoSize) -> Response:
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
-@app.get("/api/cashier/registrations/{reg_id}/photo", dependencies=[Depends(require_cashier)])
-def cashier_photo(reg_id: int, size: PhotoSize = "full", db: Session = Depends(get_db)):
-    return photo_response(db, reg_id, size)
-
-
-class IssueBody(BaseModel):
-    station: str = ""
-    souvenir: bool = True  # кассир снимает, если сувениров на его АЗС уже нет
-    fn: str | None = None
-    fd: str | None = None
-    fm: str | None = None
-
-
-NOT_WAITING = "Заявка уже не ждёт подтверждения. Обновите список."
-
-
-@app.post("/api/cashier/registrations/{reg_id}/issue")
-def cashier_issue(reg_id: int, body: IssueBody, user: StaffUser = Depends(require_cashier),
-                  db: Session = Depends(get_db)):
-    r = get_reg(db, reg_id)
-    if r.status != "waiting" or r.expired():
-        raise HTTPException(400, NOT_WAITING)
-    # До set_fiscal: запрос к базе после него сбросил бы реквизиты в базу раньше try ниже.
-    give = body.souvenir and souvenir_due(db, r.phone)
-    if not r.fiscal_key:
-        r.set_fiscal(body.fn, body.fd, body.fm, "cashier")
-        if not r.fiscal_key:
-            raise HTTPException(400, "Введите ФН, ФД и ФМ с бумажного чека")
-    station = user.station or clean_station(body.station) or r.station
-    try:
-        # Статус меняем условным UPDATE: если два кассира нажали «подтвердить» одновременно,
-        # заявку получит только первый, второй увидит 0 изменённых строк.
-        claimed = db.execute(
-            update(Registration).where(Registration.id == r.id, Registration.status == "waiting")
-            .values(status="issued", issued_at=now(), issued_station=station,
-                    souvenir=give, souvenir_phone=r.phone if give else None)
-            .execution_options(synchronize_session=False)).rowcount
-        if not claimed:
-            db.rollback()
-            raise HTTPException(400, NOT_WAITING)
-        r.status, r.issued_at, r.issued_station = "issued", now(), station
-        r.souvenir, r.souvenir_phone = give, (r.phone if give else None)
-        r.entry = Entry()
-        details = ", ".join(x for x in (f"АЗС {station}" if station else "", "сувенир" if give else "") if x)
-        audit(db, user, "issue", r.id, details or None)
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if give and phones_with_souvenir(db, {r.phone}):
-            # Второй чек того же номера подтвердили на другой кассе секундой раньше.
-            raise HTTPException(409, "На этот номер сувенир только что выдан. Нажмите «Подтвердить» ещё раз: "
-                                     "чек будет подтверждён без сувенира.")
-        raise HTTPException(409, "Этот чек уже зарегистрирован другой заявкой. Сувенир не выдавайте.")
-    return cashier_view(r)
-
-
 class ReasonBody(BaseModel):
     reason: str = ""
-
-
-@app.post("/api/cashier/registrations/{reg_id}/cancel")
-def cashier_cancel(reg_id: int, body: ReasonBody, user: StaffUser = Depends(require_cashier),
-                   db: Session = Depends(get_db)):
-    r = get_reg(db, reg_id)
-    if r.status != "waiting":
-        raise HTTPException(400, "Отменить можно только заявку, которая ждёт подтверждения")
-    r.release("cancelled", body.reason.strip() or "Отменена на кассе")
-    audit(db, user, "cancel", r.id, r.status_reason)
-    db.commit()
-    return cashier_view(r)
 
 
 # ---------- реестр маркетинга ----------
 
 def admin_view(r: Registration) -> dict:
     return {
-        **cashier_view(r),
+        "id": r.id,
+        "code": r.code,
+        "created_at": as_utc(r.created_at).isoformat(),
+        "station": r.station,
+        "name": r.name,
         "phone": r.phone,
         "phone_verified": r.phone_verified,
-        "receipt_date": r.receipt_date,
-        "fiscal_source": r.fiscal_source,
-        "issued_at": as_utc(r.issued_at).isoformat() if r.issued_at else None,
-        "check_purchase": r.check_purchase,
-        "returned": r.returned,
+        "fn": r.fn, "fd": r.fd, "fm": r.fm,
+        "receipt_sum": r.receipt_sum,
+        "status": r.status,
+        "reason": r.status_reason,
+        "entry": r.entry.number if r.entry else None,
         "souvenir": r.souvenir,
+        "issued_at": as_utc(r.issued_at).isoformat() if r.issued_at else None,
+        "issued_station": r.issued_station,
+        "returned": r.returned,
     }
 
 
-STATUSES = ("waiting", "issued", "cancelled", "disqualified")
-RegistryFilter = Literal["", "waiting", "issued", "unchecked", "cancelled", "disqualified"]
+RegistryFilter = Literal["", "issued", "souvenir", "no_souvenir", "disqualified"]
 
 
 def registry_stats(db: Session) -> dict:
-    """Плитки реестра: число заявок по статусам по всей базе, а не по текущей странице."""
+    """Плитки реестра: число заявок по всей базе, а не по текущей странице."""
     counts = dict(db.execute(select(Registration.status, func.count()).group_by(Registration.status)).all())
-    unchecked = db.scalar(select(func.count()).select_from(Registration).where(
-        Registration.status == "issued", Registration.check_purchase.is_(False)))
-    return {"total": sum(counts.values()), **{s: counts.get(s, 0) for s in STATUSES}, "unchecked": unchecked,
+    return {"total": sum(counts.values()), "issued": counts.get("issued", 0),
+            "disqualified": counts.get("disqualified", 0),
             "souvenirs": souvenirs_given(db), "souvenirs_total": SOUVENIRS}
 
 
 def registry_filter(status: str, q: str) -> list:
-    """Условия отбора реестра: статус и поиск по коду, номеру участника, телефону или реквизитам чека."""
+    """Условия отбора реестра: статус и поиск по коду, номеру купона, имени или телефону."""
     cond = []
-    if status == "unchecked":
-        cond += [Registration.status == "issued", Registration.check_purchase.is_(False)]
+    if status == "souvenir":
+        cond.append(Registration.souvenir.is_(True))
+    elif status == "no_souvenir":
+        cond += [Registration.status == "issued", Registration.souvenir.is_(False)]
     elif status:
         cond.append(Registration.status == status)
     text = "".join(q.split())
@@ -936,13 +791,14 @@ def registry_filter(status: str, q: str) -> list:
     if entry:
         cond.append(Registration.entry.has(Entry.id == int(entry.group(1))))
     elif text:
-        alts = [code_matches(text)]
-        # Цифры ищем по телефону и реквизитам, только если запрос целиком из цифр: иначе «123 ABC»
+        words = " ".join(q.split())
+        # Имя без учёта регистра (Postgres понимает кириллицу в lower(); как набрано — на всякий случай).
+        alts = [code_matches(text), Registration.name.contains(words, autoescape=True),
+                func.lower(Registration.name).contains(words.lower(), autoescape=True)]
+        # Цифры ищем по телефону, только если запрос целиком из цифр: иначе «123 ABC»
         # находил бы все телефоны с «123».
         if text.lstrip("+").isdigit():
-            digits = text.lstrip("+")
-            alts += [Registration.phone.contains(digits, autoescape=True),
-                     Registration.fn == digits, Registration.fd == digits, Registration.fm == digits]
+            alts.append(Registration.phone.contains(text.lstrip("+"), autoescape=True))
         cond.append(or_(*alts))
     return cond
 
@@ -952,8 +808,6 @@ def list_registrations(status: RegistryFilter = "", q: str = "",
                        page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200),
                        db: Session = Depends(get_db)):
     """Реестр постранично: фильтр и поиск выполняет база, браузер получает одну страницу."""
-    if release_all_expired(db):
-        db.commit()
     cond = registry_filter(status, q)
     total = db.scalar(select(func.count()).select_from(Registration).where(*cond))
     regs = db.scalars(select(Registration).options(selectinload(Registration.entry)).where(*cond)
@@ -965,8 +819,6 @@ def list_registrations(status: RegistryFilter = "", q: str = "",
 
 @app.get("/api/admin/stats", dependencies=[Depends(require_admin)])
 def admin_stats(db: Session = Depends(get_db)):
-    if release_all_expired(db):
-        db.commit()
     return registry_stats(db)
 
 
@@ -976,7 +828,6 @@ def admin_photo(reg_id: int, size: PhotoSize = "full", db: Session = Depends(get
 
 
 class AdminPatch(BaseModel):
-    check_purchase: bool | None = None
     returned: bool | None = None
 
 
@@ -986,8 +837,6 @@ def patch_registration(reg_id: int, body: AdminPatch, user: StaffUser = Depends(
     r = get_reg(db, reg_id)
     data = body.model_dump(exclude_unset=True)
     audit(db, user, "patch", r.id, ", ".join(f"{k}={v}" for k, v in data.items()))
-    if "check_purchase" in data:
-        r.check_purchase = data["check_purchase"]
     if "returned" in data:
         r.returned = data["returned"]
         if r.returned and r.status == "issued":
@@ -997,7 +846,7 @@ def patch_registration(reg_id: int, body: AdminPatch, user: StaffUser = Depends(
 
 
 def disqualify(r: Registration, reason: str) -> None:
-    # Чек уже подтверждён: он остаётся занятым (и сувенир, если был, засчитан), снимается только купон.
+    # Снимается только купон: игрушка, если была выдана, остаётся засчитанной за номером.
     r.status = "disqualified"
     r.status_reason = reason
     r.entry = None
@@ -1008,7 +857,7 @@ def admin_disqualify(reg_id: int, body: ReasonBody, user: StaffUser = Depends(re
                      db: Session = Depends(get_db)):
     r = get_reg(db, reg_id)
     if r.status != "issued":
-        raise HTTPException(400, "Снять с розыгрыша можно только подтверждённый чек")
+        raise HTTPException(400, "Снять с розыгрыша можно только заявку в розыгрыше")
     disqualify(r, body.reason.strip() or "Снята маркетингом")
     audit(db, user, "disqualify", r.id, r.status_reason)
     db.commit()
@@ -1030,63 +879,23 @@ def admin_restore(reg_id: int, user: StaffUser = Depends(require_admin), db: Ses
     return admin_view(r)
 
 
-def read_csv_rows(raw: bytes) -> list[dict]:
-    text = raw.decode("utf-8-sig", errors="replace")
-    try:
-        dialect = csv.Sniffer().sniff(text.splitlines()[0] if text else "", delimiters=";,\t")
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
-    return [{(k or "").strip().lower(): (v or "").strip() for k, v in row.items()} for row in reader]
-
-
-@app.post("/api/admin/import/{kind}")
-def import_csv(kind: str, file: UploadFile = File(...), user: StaffUser = Depends(require_admin),
-               db: Session = Depends(get_db)):
-    """Сверка с выгрузками кассы. CSV с колонками fn;fd;fm (колонка fp тоже подходит вместо fm)."""
-    if kind not in ("sales", "returns"):
-        raise HTTPException(404, "Неизвестный тип выгрузки")
-    rows = read_csv_rows(file.file.read())
-    if rows and not ({"fn", "fd"} <= rows[0].keys() and ({"fm", "fp"} & rows[0].keys())):
-        raise HTTPException(400, "В CSV нужны колонки fn, fd, fm")
-    matched = 0
-    for row in rows:
-        fn, fd, fm = (clean_digits(row.get(k)) for k in ("fn", "fd", "fm" if "fm" in row else "fp"))
-        if not (fn and fd and fm):
-            continue  # пустая ячейка дала бы условие IS NULL и задела все заявки без реквизитов
-        regs = db.scalars(select(Registration).where(
-            Registration.fn == fn, Registration.fd == fd, Registration.fm == fm)).all()
-        for r in regs:
-            matched += 1
-            if kind == "sales":
-                r.check_purchase = True
-            else:
-                r.returned = True
-                if r.status == "issued":
-                    disqualify(r, "Возврат покупки")
-    audit(db, user, "import", details=f"{kind}: строк {len(rows)}, совпало {matched}")
-    db.commit()
-    return {"rows": len(rows), "matched": matched}
-
-
-STATUS_RU = {"waiting": "ждёт кассы", "issued": "чек подтверждён", "cancelled": "отменена",
-             "disqualified": "снята с розыгрыша"}
+STATUS_RU = {"waiting": "ждала кассы (старая схема)", "issued": "в розыгрыше",
+             "cancelled": "отменена (старая схема)", "disqualified": "снята с розыгрыша"}
 
 
 @app.get("/api/admin/export.csv", dependencies=[Depends(require_admin)])
 def export_csv(db: Session = Depends(get_db)):
     out = io.StringIO()
     w = csv.writer(out, delimiter=";")
-    w.writerow(["Заявка", "Дата", "АЗС", "Телефон", "Телефон подтверждён", "ФН", "ФД", "ФМ", "Сумма",
-                "Статус", "Причина", "Подтверждён", "АЗС подтверждения", "Сувенир", "Покупка сверена",
-                "Возврат", "Купон"])
+    w.writerow(["Заявка", "Дата", "АЗС", "Имя", "Телефон", "Телефон подтверждён", "Статус", "Причина",
+                "Сувенир", "Сувенир выдан", "АЗС выдачи", "Возврат", "Купон"])
     yes = lambda v: "да" if v else "нет"
     for r in db.scalars(select(Registration).options(selectinload(Registration.entry))
                         .order_by(Registration.created_at)):
-        w.writerow([r.code, as_utc(r.created_at).isoformat(), r.station, r.phone, yes(r.phone_verified),
-                    r.fn, r.fd, r.fm, r.receipt_sum, STATUS_RU[r.status], r.status_reason,
-                    as_utc(r.issued_at).isoformat() if r.issued_at else "", r.issued_station, yes(r.souvenir),
-                    yes(r.check_purchase), yes(r.returned), r.entry.number if r.entry else ""])
+        w.writerow([r.code, as_utc(r.created_at).isoformat(), r.station, r.name or "", r.phone,
+                    yes(r.phone_verified), STATUS_RU[r.status], r.status_reason, yes(r.souvenir),
+                    as_utc(r.issued_at).isoformat() if r.issued_at and r.souvenir else "", r.issued_station,
+                    yes(r.returned), r.entry.number if r.entry else ""])
     return Response("﻿" + out.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="registry.csv"'})
 
@@ -1109,13 +918,11 @@ def audit_csv(db: Session = Depends(get_db)):
 
 # ---------- розыгрыш ----------
 
-def eligible(db: Session, only_checked: bool) -> list[Registration]:
-    """Купоны: чек подтверждён, возврата не было; при only_checked — покупка сверена с продажами."""
+def eligible(db: Session) -> list[Registration]:
+    """Купоны: заявка в розыгрыше, возврата не было."""
     # join с Entry вместо проверки r.entry в Python: один запрос на всех участников.
     q = (select(Registration).join(Registration.entry).options(contains_eager(Registration.entry))
          .where(Registration.status == "issued", Registration.returned.is_(False)))
-    if only_checked:
-        q = q.where(Registration.check_purchase.is_(True))
     return list(db.scalars(q))
 
 
@@ -1132,6 +939,7 @@ def draw_view(d: Draw) -> dict:
             "entry": w.entry_number,
             "code": w.registration.code,
             "phone": w.registration.phone,
+            "name": w.registration.name,
             "station": w.registration.issued_station,
             "picked_at": as_utc(w.picked_at).isoformat(),
             "reserve": w.place > DRAW_PRIZES,
@@ -1145,27 +953,22 @@ def current_draw(db: Session) -> Draw | None:
 
 
 @app.get("/api/admin/draw", dependencies=[Depends(require_admin)])
-def get_draw(only_checked: bool = True, db: Session = Depends(get_db)):
+def get_draw(db: Session = Depends(get_db)):
     d = current_draw(db)
     return {
         "prizes": DRAW_PRIZES,
         "reserves": DRAW_RESERVES,
         "reset_allowed": DRAW_RESET_ALLOWED,
-        "eligible": len(eligible(db, only_checked)),
-        "eligible_all": len(eligible(db, False)),
+        "eligible": len(eligible(db)),
         "draw": draw_view(d) if d else None,
     }
 
 
-class DrawBody(BaseModel):
-    only_checked: bool = True
-
-
 @app.post("/api/admin/draw")
-def run_draw(body: DrawBody, user: StaffUser = Depends(require_admin), db: Session = Depends(get_db)):
+def run_draw(user: StaffUser = Depends(require_admin), db: Session = Depends(get_db)):
     if current_draw(db):
         raise HTTPException(400, "Розыгрыш уже проведён. Победителя можно только переиграть.")
-    pool = sorted(eligible(db, body.only_checked), key=lambda r: r.entry.id)
+    pool = sorted(eligible(db), key=lambda r: r.entry.id)
     phones = len({r.phone for r in pool})
     if phones < DRAW_PRIZES:
         raise HTTPException(400, f"Недостаточно участников: {phones}, а призов {DRAW_PRIZES}")
@@ -1181,7 +984,7 @@ def run_draw(body: DrawBody, user: StaffUser = Depends(require_admin), db: Sessi
         picked.append(r)
         if len(picked) == DRAW_PRIZES + DRAW_RESERVES:
             break
-    d = Draw(only_checked=body.only_checked, entries_count=len(pool),
+    d = Draw(only_checked=False, entries_count=len(pool),
              entries_hash=hashlib.sha256(snapshot.encode()).hexdigest(), entries_snapshot=snapshot)
     d.winners = [DrawWinner(place=i + 1, registration_id=r.id, entry_number=r.entry.number)
                  for i, r in enumerate(picked)]
@@ -1204,7 +1007,7 @@ def redraw_winner(winner_id: int, body: ReasonBody, user: StaffUser = Depends(re
     d = w.draw
     taken = {x.registration.phone for x in d.winners}  # один участник — один приз
     snapshot = set(d.entries_snapshot.split("\n"))
-    pool = [r for r in eligible(db, d.only_checked) if r.phone not in taken and r.entry.number in snapshot]
+    pool = [r for r in eligible(db) if r.phone not in taken and r.entry.number in snapshot]
     if not pool:
         raise HTTPException(400, "Не осталось участников для переигрывания")
     r = secrets.SystemRandom().choice(pool)
@@ -1237,12 +1040,12 @@ def reset_draw(user: StaffUser = Depends(require_admin), db: Session = Depends(g
     return {"ok": True}
 
 
-# Локально тот же сервер отдаёт три сайта: клиент на /, касса на /kassa/, админка на /admin/.
+# Локально тот же сервер отдаёт два сайта: клиент на /, админка на /admin/.
 # В проде сайты собирает build.sh, а отдаёт Caddy на своих адресах (см. deploy/).
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 if SERVE_WEB and WEB_DIR.is_dir():
     shared = StaticFiles(directory=WEB_DIR / "shared")
-    for prefix in ("/kassa", "/admin"):
+    for prefix in ("/admin",):
         app.mount(f"{prefix}/shared", shared)
         app.mount(prefix, StaticFiles(directory=WEB_DIR / prefix.strip("/"), html=True))
     app.mount("/shared", shared)

@@ -1,4 +1,4 @@
-"""Сквозной сценарий: регистрация → блокировка по чеку → подтверждение на кассе и сувенир → розыгрыш.
+"""Сквозной сценарий: регистрация → купон сразу → клиент гасит игрушку свайпом (одна на номер) → розыгрыш.
 
 Запуск: cd backend && ../.venv/bin/python test_app.py
 """
@@ -27,10 +27,8 @@ backend.engine = backend.create_engine("sqlite://", poolclass=StaticPool,
 backend.Base.metadata.create_all(backend.engine)
 
 client = TestClient(backend.app)
-# Заголовки входа администратора и кассира (без АЗС). Их заполняет fresh_db() для каждой новой базы.
+# Заголовок входа администратора. Его заполняет fresh_db() для каждой новой базы.
 ADMIN: dict = {}
-KASSA: dict = {}
-RECEIPT = {"fn": "0000440700000001", "fd": "12345", "fm": "1234567890"}
 
 
 def jpeg() -> bytes:
@@ -39,20 +37,24 @@ def jpeg() -> bytes:
     return buf.getvalue()
 
 
-def register(phone: str, station: str = "1", **fiscal):
+def register(phone: str, station: str = "1", name: str = "Айбек"):
     return client.post("/api/registrations",
-                       data={"phone": phone, "consent": "true", "station": station, **fiscal},
+                       data={"name": name, "phone": phone, "consent": "true", "station": station},
                        files={"photo": ("r.jpg", jpeg(), "image/jpeg")})
 
 
-def queue() -> dict:
-    return {r["code"]: r for r in client.get("/api/cashier/queue", headers=KASSA).json()["waiting"]}
+def status(token: str) -> dict:
+    return client.get(f"/api/registrations/status/{token}").json()
 
 
-def queue_by_code(code: str, headers: dict | None = None) -> dict:
-    """Заявка из очереди кассы по коду, как её ищет кассир."""
-    r = client.get("/api/cashier/queue", params={"q": code.replace(" ", "")}, headers=headers or KASSA)
-    return r.json()["waiting"][0]
+def redeem(token: str):
+    """Клиент проводит пальцем по кнопке выдачи игрушки на глазах у кассира."""
+    return client.post(f"/api/registrations/redeem/{token}")
+
+
+def reg_id(code: str) -> int:
+    with backend.Session(backend.engine) as db:
+        return db.scalar(backend.select(backend.Registration.id).where(backend.Registration.code == code))
 
 
 def add_user(login_: str, password: str, role: str, station: str | None = None) -> None:
@@ -82,7 +84,7 @@ def fresh_db(file: bool = False) -> None:
     """Новая пустая база: тест не зависит от данных предыдущих тестов.
 
     file=True — файловый SQLite, у каждого запроса своё соединение, как в Postgres.
-    Создаёт администратора admin и кассира kassa (без АЗС) и обновляет заголовки ADMIN и KASSA.
+    Создаёт администратора admin и обновляет заголовок ADMIN.
     """
     if file:
         import tempfile
@@ -93,9 +95,7 @@ def fresh_db(file: bool = False) -> None:
                                                connect_args={"check_same_thread": False})
     backend.Base.metadata.create_all(backend.engine)
     add_user("admin", "admin-pw", role="admin")
-    add_user("kassa", "kassa-pw", role="cashier")
     ADMIN.clear(); ADMIN.update(staff_headers("admin"))
-    KASSA.clear(); KASSA.update(staff_headers("kassa"))
 
 
 def fresh_db_file() -> None:
@@ -104,89 +104,82 @@ def fresh_db_file() -> None:
 
 def test_flow():
     fresh_db()
-    # Не фото, нет согласия, неверный номер
-    r = client.post("/api/registrations", data={"phone": "+996555334455", "consent": "true"},
+    # Не фото, нет согласия, неверный номер, нет имени
+    r = client.post("/api/registrations", data={"name": "Айбек", "phone": "+996555334455", "consent": "true"},
                     files={"photo": ("r.jpg", b"not an image", "image/jpeg")})
     assert r.status_code == 400
-    r = client.post("/api/registrations", data={"phone": "+996555334455", "consent": "false"},
+    r = client.post("/api/registrations", data={"name": "Айбек", "phone": "+996555334455", "consent": "false"},
                     files={"photo": ("r.jpg", jpeg(), "image/jpeg")})
     assert r.status_code == 400
     assert register("+7 999 123 45 67").status_code == 400
 
-    # Регистрация с распознанным QR
-    first = register("+996 700 111 223", station="7", **RECEIPT)
+    # Регистрация: купон сразу, игрушка положена
+    first = register("+996 700 111 223", station="7", name="  Айбек Асанов  ")
     assert first.status_code == 200, first.text
-    token = first.json()["token"]
-    assert client.get(f"/api/registrations/status/{token}").json()["status"] == "waiting"
+    f = first.json()
+    assert f["status"] == "issued" and f["entry"].startswith("KN-") and f["toy"] == "due"
+    assert f["name"] == "Айбек Асанов" and not f["souvenir"]
+    token = f["token"]
 
-    # Тот же чек с другого номера — блок
-    r = register("0555 556 677", station="3", **RECEIPT)
-    assert r.status_code == 409 and "чек уже зарегистрирован" in r.json()["detail"]
+    # Второй чек того же номера до выдачи: купон есть, игрушка тоже положена (одна на номер)
+    second = register("+996700111223", station="2").json()
+    assert second["entry"] and second["toy"] == "due"
 
-    # Тот же номер с другим чеком — можно: по условиям каждый чек даёт купон
-    second_receipt = register("+996700111223", fn="1", fd="2", fm="3")
-    assert second_receipt.status_code == 200 and second_receipt.json()["souvenir_due"]
-
-    # Касса без пароля не открывается
-    assert client.get("/api/cashier/queue").status_code == 401
-
-    # Кассир подтверждает чек → купон и сувенир
-    item = queue()[first.json()["code"]]
-    assert item["phone"] == "+996 700 *** 223" and not item["needs_fiscal"] and item["souvenir_due"]
-    r = client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA, json={"station": "7"})
+    # Клиент гасит игрушку свайпом: выдача на АЗС из QR, со временем
+    r = redeem(token)
     assert r.status_code == 200, r.text
-    st = client.get(f"/api/registrations/status/{token}").json()
-    assert st["status"] == "issued" and st["entry"].startswith("KN-") and st["souvenir"]
+    st = r.json()
+    assert st["toy"] == "given" and st["souvenir"] and st["issued_station"] == "7" and st["issued_at"]
+    assert status(token)["toy"] == "given"
 
-    # Второй чек того же номера: купон есть, сувенира нет (один на номер)
-    item = queue()[second_receipt.json()["code"]]
-    assert item["souvenir_due"] is False
-    r = client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA, json={"station": "2"})
-    assert r.status_code == 200 and r.json()["entry"] and not r.json()["souvenir"]
-    assert register("+996700111223", station="2", fn="9", fd="9", fm="9").json()["souvenir_due"] is False
+    # Повторный свайп той же заявки (двойной тап, перезагрузка): 409, игрушка остаётся выданной
+    assert redeem(token).status_code == 409
+    assert status(token)["toy"] == "given"
 
-    # QR не распознан: реквизиты вводит кассир, повторный чек при этом тоже ловится
-    manual = register("772000112")
-    assert manual.status_code == 200
-    item = queue()[manual.json()["code"]]
-    assert item["needs_fiscal"]
-    r = client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA, json={"station": "1"})
-    assert r.status_code == 400
-    r = client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA,
-                    json={"station": "1", **RECEIPT})
-    assert r.status_code == 409  # этот чек уже выдан по первой заявке
-    r = client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA,
-                    json={"station": "1", "fn": "0000 4407 0000 0002", "fd": "77", "fm": "555"})
-    assert r.status_code == 200, r.text
+    # Другая заявка этого номера: игрушка уже получена, свайпа нет
+    assert status(second["token"])["toy"] == "given_other"
+    r = redeem(second["token"])
+    assert r.status_code == 409 and "уже получена" in r.json()["detail"]
+    assert register("+996700111223").json()["toy"] == "given_other"
 
-    # Отмена на кассе освобождает номер
-    third = register("+996 500 000 001", fn="5", fd="5", fm="5")
-    item = queue()[third.json()["code"]]
-    client.post(f"/api/cashier/registrations/{item['id']}/cancel", headers=KASSA, json={"reason": "не то комбо"})
-    assert register("+996 500 000 001", fn="5", fd="5", fm="5").status_code == 200
+    # Неизвестный токен
+    assert redeem("nope").status_code == 404
 
-    # Заявка, по которой не забрали машинку, истекает и не держит номер
-    stale = register("+996 500 000 002", fn="6", fd="6", fm="6")
-    with backend.Session(backend.engine) as db:
-        reg = db.scalar(backend.select(backend.Registration).where(backend.Registration.code == stale.json()["code"]))
-        reg.created_at = backend.now() - backend.WAITING_TTL - timedelta(minutes=1)
-        db.commit()
-    assert register("+996 500 000 002", fn="6", fd="6", fm="6").status_code == 200
+    # Снятая с розыгрыша заявка: свайп недоступен
+    other = register("+996 500 000 001").json()
+    client.post(f"/api/admin/registrations/{reg_id(other['code'])}/disqualify", headers=ADMIN,
+                json={"reason": "фото не чека"})
+    assert status(other["token"])["toy"] is None
+    assert redeem(other["token"]).status_code == 400
 
-    # Реестр: сверка с продажами и возврат снимают заявку с розыгрыша, но номер остаётся занятым
-    sales = f"fn;fd;fm\n{RECEIPT['fn']};{RECEIPT['fd']};{RECEIPT['fm']}\n".encode()
-    assert client.post("/api/admin/import/sales", headers=ADMIN,
-                       files={"file": ("s.csv", sales)}).json()["matched"] == 1
-    client.post("/api/admin/import/returns", headers=ADMIN, files={"file": ("r.csv", sales)})
-    items = {i["code"]: i for i in client.get("/api/admin/registrations", headers=ADMIN).json()["items"]}
-    returned = items[first.json()["code"]]
-    assert returned["status"] == "disqualified" and returned["entry"] is None and returned["check_purchase"]
-    assert returned["souvenir"]  # сувенир уже выдан и засчитан, второй на номер не положен
-    assert register("+996700111223", fn="8", fd="8", fm="8").json()["souvenir_due"] is False
-    assert register("+996 700 111 223", **RECEIPT).status_code == 409  # чек с возвратом занят
+    # Касса больше не существует
+    assert client.get("/api/cashier/queue").status_code == 404
 
     csv_text = client.get("/api/admin/export.csv", headers=ADMIN).text
-    assert "снята с розыгрыша" in csv_text and "Купон" in csv_text and "Сувенир" in csv_text
+    assert "Айбек Асанов" in csv_text and "снята с розыгрыша" in csv_text and "Купон" in csv_text
+
+
+def test_name_required():
+    """Имя обязательно: 2–60 символов после обрезки пробелов."""
+    fresh_db()
+    for bad in ("", "   ", "А", "Я" * 61):
+        r = register("+996555000601", name=bad)
+        assert r.status_code == 400 and "имя" in r.json()["detail"].lower(), (bad, r.text)
+    assert register("+996555000601", name="Ая").status_code == 200
+    assert register("+996555000602", name="Я" * 60).status_code == 200
+
+
+def test_concurrent_redeem_single_toy():
+    """Две заявки одного номера гасят одновременно на двух телефонах: игрушка выдаётся одна."""
+    fresh_db_file()   # файловый SQLite: у каждого запроса своё соединение
+    tokens = [register("+996555000302").json()["token"] for _ in range(2)]
+    results = []
+    threads = [threading.Thread(target=lambda t=t: results.append(redeem(t).status_code)) for t in tokens]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert sorted(results) == [200, 409], results
+    with backend.Session(backend.engine) as db:
+        assert db.scalar(backend.select(backend.func.count()).select_from(backend.Registration)
+                         .where(backend.Registration.souvenir.is_(True))) == 1
 
 
 def test_draw():
@@ -194,20 +187,17 @@ def test_draw():
     import hashlib
     fresh_db()
     for i in range(12):
-        r = register(f"+996 555 00{i:04d}"[:16], fn="100", fd=str(i), fm="7")
-        item = queue()[r.json()["code"]]
-        client.post(f"/api/cashier/registrations/{item['id']}/issue", headers=KASSA, json={"station": "1"})
+        register(f"+996 555 00{i:04d}"[:16], name=f"Победитель {i}")
 
-    info = client.get("/api/admin/draw?only_checked=false", headers=ADMIN).json()
+    info = client.get("/api/admin/draw", headers=ADMIN).json()
     assert info["eligible"] == 12 and info["draw"] is None
-    # Покупки не сверены — со строгим условием участников нет
-    assert client.post("/api/admin/draw", headers=ADMIN, json={"only_checked": True}).status_code == 400
 
-    d = client.post("/api/admin/draw", headers=ADMIN, json={"only_checked": False}).json()
+    d = client.post("/api/admin/draw", headers=ADMIN, json={}).json()
+    assert all(w["name"].startswith("Победитель ") for w in d["winners"])
     entries = {w["entry"] for w in d["winners"]}
     assert len(d["winners"]) == 11 and len(entries) == 11
     assert [w["reserve"] for w in d["winners"]] == [False] * 8 + [True] * 3
-    assert client.post("/api/admin/draw", headers=ADMIN, json={"only_checked": False}).status_code == 400
+    assert client.post("/api/admin/draw", headers=ADMIN, json={}).status_code == 400
 
     snapshot = client.get("/api/admin/draw/entries.txt", headers=ADMIN).text
     assert hashlib.sha256(snapshot.encode()).hexdigest() == d["entries_hash"]
@@ -218,28 +208,6 @@ def test_draw():
     new = [w for w in d2["winners"] if w["place"] == first["place"] and not w["replaced_reason"]][0]
     assert new["entry"] not in entries
     assert client.delete("/api/admin/draw", headers=ADMIN).status_code == 403  # в проде сброса нет
-
-
-def test_parallel_same_receipt():
-    """Один чек одновременно с двух АЗС: пройдёт ровно одна регистрация.
-
-    Нужна база с отдельными соединениями на каждый запрос, как в Postgres, поэтому файловый SQLite.
-    """
-    import tempfile
-    db_file = Path(tempfile.mkdtemp()) / "parallel.db"
-    backend.engine = backend.create_engine(f"sqlite:///{db_file}", connect_args={"timeout": 15})
-    backend.Base.metadata.create_all(backend.engine)
-    fiscal = {"fn": "0000999900000001", "fd": "42", "fm": "4242"}
-    phones = ["+996 777 000 101", "+996 777 000 102"]
-    results = []
-
-    def go(p):
-        results.append(register(p, **fiscal).status_code)
-
-    threads = [threading.Thread(target=go, args=(p,)) for p in phones]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    assert sorted(results) == [200, 409], results
 
 
 def test_parallel_registrations_small_pool():
@@ -254,7 +222,7 @@ def test_parallel_registrations_small_pool():
     with TestClient(backend.app, raise_server_exceptions=False) as c:
         def go(i):
             r = c.post("/api/registrations",
-                       data={"phone": f"+996 777 100 {i:03d}", "consent": "true", "fn": "31", "fd": str(i), "fm": "1"},
+                       data={"name": "Айбек", "phone": f"+996 777 100 {i:03d}", "consent": "true"},
                        files={"photo": ("r.jpg", jpeg(), "image/jpeg")})
             results.append(r.status_code)
         threads = [threading.Thread(target=go, args=(i,), daemon=True) for i in range(20)]
@@ -285,59 +253,40 @@ def test_photo_limits_and_thumb():
     """Огромная картинка отклоняется до декодирования, для списков есть лёгкое превью (B5, B2)."""
     fresh_db()
     big = io.BytesIO(); Image.new("1", (9000, 9000)).save(big, "PNG")  # 81 Мпикс, файл ~10 КБ
-    r = client.post("/api/registrations", data={"phone": "+996555000901", "consent": "true"},
+    r = client.post("/api/registrations", data={"name": "Айбек", "phone": "+996555000901", "consent": "true"},
                     files={"photo": ("b.png", big.getvalue(), "image/png")})
     assert r.status_code == 400 and "Слишком большое изображение" in r.json()["detail"], (r.status_code, r.text)
 
     photo = io.BytesIO(); Image.new("RGB", (2400, 1600), "white").save(photo, "JPEG")
-    ok = client.post("/api/registrations", data={"phone": "+996555000902", "consent": "true", "fn": "41", "fd": "1", "fm": "1"},
+    ok = client.post("/api/registrations", data={"name": "Айбек", "phone": "+996555000902", "consent": "true"},
                      files={"photo": ("r.jpg", photo.getvalue(), "image/jpeg")})
-    item = queue()[ok.json()["code"]]
-    thumb = client.get(f"/api/cashier/registrations/{item['id']}/photo?size=thumb", headers=KASSA)
-    full = client.get(f"/api/cashier/registrations/{item['id']}/photo", headers=KASSA)
+    rid = reg_id(ok.json()["code"])
+    thumb = client.get(f"/api/admin/registrations/{rid}/photo?size=thumb", headers=ADMIN)
+    full = client.get(f"/api/admin/registrations/{rid}/photo", headers=ADMIN)
     assert max(Image.open(io.BytesIO(thumb.content)).size) <= 480
     assert max(Image.open(io.BytesIO(full.content)).size) == 1800
-
-
-def test_cashier_queue_by_station_and_code():
-    """Кассир видит свою АЗС и заявки без АЗС; по коду находит заявку любой АЗС (B3)."""
-    fresh_db()
-    a = register("+996555000401", station="7", fn="71", fd="1", fm="1").json()["code"]
-    b = register("+996555000402", station="3", fn="71", fd="2", fm="1").json()["code"]
-    c = register("+996555000403", station="", fn="71", fd="3", fm="1").json()["code"]
-    q7 = {r["code"] for r in client.get("/api/cashier/queue?station=7", headers=KASSA).json()["waiting"]}
-    assert a in q7 and c in q7 and b not in q7
-    found = client.get(f"/api/cashier/queue?station=7&q={b.replace(' ', '').lower()}", headers=KASSA).json()
-    assert [r["code"] for r in found["waiting"]] == [b]
 
 
 def test_admin_registrations_paginated():
     """Реестр отдаётся страницами, фильтр и поиск работают на сервере, статистика по всей базе (B2)."""
     fresh_db()
-    codes = [register(f"+996555{i:06d}", fn="81", fd=str(i), fm="1").json()["code"] for i in range(120)]
-    for code in codes[:5]:
-        client.post(f"/api/cashier/registrations/{queue_by_code(code)['id']}/issue", headers=KASSA, json={"station": "1"})
+    regs = [register(f"+996555{i:06d}", name=f"Участник {i}").json() for i in range(120)]
+    for r in regs[:5]:
+        assert redeem(r["token"]).status_code == 200
+    client.post(f"/api/admin/registrations/{reg_id(regs[5]['code'])}/disqualify", headers=ADMIN, json={})
     r = client.get("/api/admin/registrations?page=2&per_page=50", headers=ADMIN).json()
     assert r["total"] == 120 and len(r["items"]) == 50 and r["page"] == 2
-    assert r["stats"]["total"] == 120 and r["stats"]["issued"] == 5 and r["stats"]["waiting"] == 115
-    issued = client.get("/api/admin/registrations?status=issued", headers=ADMIN).json()
-    assert issued["total"] == 5 and {i["status"] for i in issued["items"]} == {"issued"}
+    s = r["stats"]
+    assert s["total"] == 120 and s["issued"] == 119 and s["disqualified"] == 1 and s["souvenirs"] == 5
+    toy = client.get("/api/admin/registrations?status=souvenir", headers=ADMIN).json()
+    assert toy["total"] == 5 and all(i["souvenir"] for i in toy["items"])
+    assert client.get("/api/admin/registrations?status=no_souvenir", headers=ADMIN).json()["total"] == 114
+    assert client.get("/api/admin/registrations?status=disqualified", headers=ADMIN).json()["total"] == 1
     assert client.get("/api/admin/registrations?q=555000077", headers=ADMIN).json()["total"] == 1
-    entry = issued["items"][0]["entry"]
+    found = client.get("/api/admin/registrations?q=Участник 77", headers=ADMIN).json()  # регистр: в SQLite lower() не знает кириллицу
+    assert found["total"] == 1 and found["items"][0]["name"] == "Участник 77"
+    entry = toy["items"][0]["entry"]
     assert client.get(f"/api/admin/registrations?q={entry}", headers=ADMIN).json()["total"] == 1
-
-
-def test_expired_released_in_bulk():
-    """Просроченные заявки освобождаются одним запросом, чек снова свободен."""
-    fresh_db()
-    [register(f"+996555000{i}50", fn="91", fd=str(i), fm="1").json()["code"] for i in range(3)]
-    with backend.Session(backend.engine) as db:
-        for r in db.scalars(backend.select(backend.Registration)):
-            r.created_at = backend.now() - backend.WAITING_TTL - timedelta(minutes=1)
-        db.commit()
-        assert backend.release_all_expired(db) == 3
-        db.commit()
-    assert register("+996555000050", fn="91", fd="0", fm="1").status_code == 200  # чек освободился
 
 
 def with_limits(**limits):
@@ -361,10 +310,10 @@ def with_limits(**limits):
 def test_registration_rate_limits():
     """Не больше 5 попыток на номер в час и 60 регистраций с одного IP за 10 минут (B4)."""
     fresh_db()
-    codes = [register("+996 555 000 777", fn="51", fd=str(i), fm="1").status_code for i in range(6)]
+    codes = [register("+996 555 000 777").status_code for i in range(6)]
     assert codes[:5] == [200] * 5 and codes[5] == 429, codes  # по телефону: 5 чеков в час
     fresh_db()
-    codes = [register(f"+996 555 1{i:05d}", fn="52", fd=str(i), fm="1").status_code for i in range(61)]
+    codes = [register(f"+996 555 1{i:05d}").status_code for i in range(61)]
     assert codes[:60] == [200] * 60 and codes[60] == 429, codes  # по IP: щадящий лимит (CGNAT)
 
 
@@ -390,51 +339,32 @@ def test_purge_rate_hits():
 
 
 def test_staff_login_station_and_audit():
-    """Личный вход кассира: АЗС берётся из учётки, а не из формы; действие попадает в журнал (B4)."""
+    """Вход маркетинга по личному логину; действие попадает в журнал. Старые учётки кассиров в админку не пускает."""
     fresh_db()
     add_user("kassa7", "pw7", role="cashier", station="7"); add_user("boss", "pwb", role="admin")
-    assert client.post("/api/auth/login", json={"login": "kassa7", "password": "bad"}).status_code == 401
-    t = client.post("/api/auth/login", json={"login": "kassa7", "password": "pw7"}).json()
-    assert t["role"] == "cashier" and t["station"] == "7"
-    k7 = {"Authorization": "Bearer " + t["token"]}
-    boss = login("boss", "pwb")
-    code = register("+996555000301", station="", fn="61", fd="1", fm="1").json()["code"]
-    reg_id = queue_by_code(code, headers=k7)["id"]
-    assert client.post(f"/api/cashier/registrations/{reg_id}/issue", headers=k7, json={"station": "99"}).json()["issued_station"] == "7"
+    assert client.post("/api/auth/login", json={"login": "boss", "password": "bad"}).status_code == 401
+    k7 = login("kassa7", "pw7")
     assert client.get("/api/admin/registrations", headers=k7).status_code == 403
+    boss = login("boss", "pwb")
+    code = register("+996555000301").json()["code"]
+    client.post(f"/api/admin/registrations/{reg_id(code)}/disqualify", headers=boss, json={"reason": "дубль"})
     log = client.get("/api/admin/audit.csv", headers=boss).text
-    assert "issue" in log and "kassa7" in log
-
-
-def test_concurrent_issue_single_winner():
-    """Два кассира одновременно отмечают выдачу одной заявки: успех один, номер участника один."""
-    fresh_db_file()   # файловый SQLite: у каждого запроса своё соединение
-    add_user("k1", "p", role="cashier", station="1")
-    k = login("k1", "p")
-    code = register("+996555000302", fn="62", fd="1", fm="1").json()["code"]
-    reg_id = queue_by_code(code, headers=k)["id"]
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(
-        client.post(f"/api/cashier/registrations/{reg_id}/issue", headers=k, json={}).status_code)) for _ in range(2)]
-    [t.start() for t in threads]; [t.join() for t in threads]
-    assert sorted(results) == [200, 400], results
-    with backend.Session(backend.engine) as db:
-        assert db.scalar(backend.select(backend.func.count(backend.Entry.id))) == 1
+    assert "disqualify" in log and "boss" in log
 
 
 def test_session_expiry_and_logout():
     """После выхода и по истечении срока токен не действует."""
     fresh_db()
-    add_user("k2", "p", role="cashier", station="2")
-    k = login("k2", "p")
+    add_user("m2", "p", role="admin")
+    k = login("m2", "p")
     assert client.post("/api/auth/logout", headers=k).status_code == 200
-    assert client.get("/api/cashier/queue", headers=k).status_code == 401
-    k = login("k2", "p")
+    assert client.get("/api/admin/stats", headers=k).status_code == 401
+    k = login("m2", "p")
     with backend.Session(backend.engine) as db:
         for s in db.scalars(backend.select(backend.StaffSession)):
             s.expires_at = backend.now() - timedelta(minutes=1)
         db.commit()
-    assert client.get("/api/cashier/queue", headers=k).status_code == 401
+    assert client.get("/api/admin/stats", headers=k).status_code == 401
 
 
 def test_manage_cli():
@@ -516,7 +446,7 @@ def test_odd_image_files_return_400():
            + struct.pack("<2I4s5I", 32, 0x4, b"ABCD", 0, 0, 0, 0, 0) + b"\0" * 20 + b"\0" * 64)
     fresh_db()
     for i, (name, data) in enumerate([("z.png", ztxt.getvalue()), ("i.png", icc.getvalue()), ("x.dds", dds)]):
-        r = client.post("/api/registrations", data={"phone": f"+99655500090{i}", "consent": "true"},
+        r = client.post("/api/registrations", data={"name": "Айбек", "phone": f"+99655500090{i}", "consent": "true"},
                         files={"photo": (name, data, "application/octet-stream")})
         assert r.status_code == 400, (name, r.status_code, r.text[:120])
 
@@ -537,16 +467,6 @@ def test_sms_send_disabled_without_sms():
     assert client.post("/api/sms/send", json={"phone": "+996555000111"}).status_code == 404
 
 
-def test_csv_empty_fiscal_row_matches_nothing():
-    """Пустая строка в выгрузке кассы не помечает заявки без реквизитов возвратом (I8)."""
-    fresh_db()
-    register("+996555000501")  # QR не распознан: реквизитов нет
-    r = client.post("/api/admin/import/returns", headers=ADMIN,
-                    files={"file": ("r.csv", b"fn;fd;fm\n1111;2222;3333\n;;\n")})
-    assert r.json()["matched"] == 0, r.json()
-    assert not client.get("/api/admin/registrations", headers=ADMIN).json()["items"][0]["returned"]
-
-
 def test_photo_exif_orientation_kept():
     """Фото, снятое боком (EXIF Orientation=6), поворачивается и после уменьшения до 1800 px."""
     exif = Image.Exif()
@@ -561,7 +481,7 @@ def test_adopt_legacy_db():
     """База тестового стенда, созданная до миграций, переходит под Alembic без потери заявок."""
     import contextlib, manage
     fresh_db_file()
-    register("+996555000701", fn="11", fd="1", fm="1")
+    register("+996555000701")
     with backend.engine.begin() as conn:  # как было до этой ветки: без превью, новых таблиц и индексов
         for table in ("audit_log", "staff_sessions", "staff_users", "rate_hits"):
             conn.execute(backend.text(f"DROP TABLE {table}"))
@@ -597,29 +517,23 @@ def test_ensure_user_from_env():
             backend.StaffUser.login == "azs1")) == 1
 
 
-def issue(code: str, **body):
-    return client.post(f"/api/cashier/registrations/{queue_by_code(code)['id']}/issue", headers=KASSA, json=body)
-
-
-def test_souvenir_stock_and_cashier_opt_out():
-    """Сувениров ограниченное число: после исчерпания чеки подтверждаются без сувенира, купоны выдаются.
-    Кассир может подтвердить без сувенира, если на его АЗС их нет: номер тогда получит сувенир позже."""
+def test_souvenir_stock():
+    """Сувениров ограниченное число: списываются при выдаче; после исчерпания купоны выдаются, игрушки нет."""
     fresh_db()
     saved = backend.SOUVENIRS
     backend.SOUVENIRS = 2
     try:
-        a = register("+996555100001", fn="71", fd="1", fm="1").json()["code"]
-        b = register("+996555100002", fn="71", fd="2", fm="1").json()["code"]
-        assert issue(a, souvenir=False).json()["souvenir"] is False  # на АЗС кончились
-        assert issue(b).json()["souvenir"] is True
-        a2 = register("+996555100001", fn="71", fd="3", fm="1").json()
-        assert a2["souvenir_due"]  # первый номер свой сувенир ещё не получил
-        assert issue(a2["code"]).json()["souvenir"] is True
+        a = register("+996555100001").json()
+        b = register("+996555100002").json()
+        c = register("+996555100003").json()
+        assert c["toy"] == "due"  # при регистрации запас ещё не тронут
+        assert redeem(a["token"]).status_code == 200 and redeem(b["token"]).status_code == 200
         assert client.get("/api/config").json()["souvenirs_left"] == 0
-        c = register("+996555100003", fn="71", fd="4", fm="1").json()
-        assert c["souvenir_due"] is False
-        r = issue(c["code"])
-        assert r.status_code == 200 and r.json()["entry"] and r.json()["souvenir"] is False
+        # Запас кончился между регистрацией и свайпом: купон остаётся, игрушки нет
+        assert status(c["token"])["toy"] == "sold_out" and status(c["token"])["entry"]
+        r = redeem(c["token"])
+        assert r.status_code == 409 and "закончились" in r.json()["detail"]
+        assert register("+996555100004").json()["toy"] == "sold_out"
         stats = client.get("/api/admin/stats", headers=ADMIN).json()
         assert stats["souvenirs"] == 2 and stats["souvenirs_total"] == 2 and stats["issued"] == 4
     finally:
@@ -630,9 +544,8 @@ def test_draw_one_prize_per_phone():
     """У номера много купонов, но выиграть он может один раз: среди победителей и запасных номера разные."""
     fresh_db()
     for i in range(12):
-        phone = "+996555200001" if i < 5 else f"+9965552000{i:02d}"
-        issue(register(phone, fn="81", fd=str(i), fm="1").json()["code"])
-    d = client.post("/api/admin/draw", headers=ADMIN, json={"only_checked": False}).json()
+        register("+996555200001" if i < 5 else f"+9965552000{i:02d}")
+    d = client.post("/api/admin/draw", headers=ADMIN, json={}).json()
     phones = [w["phone"] for w in d["winners"]]
     assert len(phones) == len(set(phones)) == 8  # 8 разных номеров: на запасных номеров не хватило
     assert d["entries_count"] == 12
@@ -640,19 +553,17 @@ def test_draw_one_prize_per_phone():
 
 if __name__ == "__main__":
     test_flow()
+    test_name_required()
+    test_concurrent_redeem_single_toy()
     test_draw()
-    test_parallel_same_receipt()
     test_parallel_registrations_small_pool()
     test_pool_exhausted_returns_503()
     test_photo_limits_and_thumb()
-    test_cashier_queue_by_station_and_code()
     test_admin_registrations_paginated()
-    test_expired_released_in_bulk()
     test_registration_rate_limits()
     test_login_rate_limit()
     test_purge_rate_hits()
     test_staff_login_station_and_audit()
-    test_concurrent_issue_single_winner()
     test_session_expiry_and_logout()
     test_manage_cli()
     test_phone_normalization()
@@ -662,10 +573,9 @@ if __name__ == "__main__":
     test_odd_image_files_return_400()
     test_successful_logins_not_limited()
     test_sms_send_disabled_without_sms()
-    test_csv_empty_fiscal_row_matches_nothing()
     test_photo_exif_orientation_kept()
     test_adopt_legacy_db()
     test_ensure_user_from_env()
-    test_souvenir_stock_and_cashier_opt_out()
+    test_souvenir_stock()
     test_draw_one_prize_per_phone()
     print("OK")
