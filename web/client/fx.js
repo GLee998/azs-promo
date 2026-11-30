@@ -32,7 +32,7 @@ const Race = (() => {
 
   function update() {
     const done = [
-      !!normalizePhone(document.getElementById('phone').value),
+      !!normalizePhone(document.getElementById('phone').value) && nameOk(document.getElementById('name').value),
       !!state.photo,
       document.getElementById('consent').checked,
     ];
@@ -42,7 +42,7 @@ const Race = (() => {
   // Заявка принята: машинка стоит у кассы и ждёт выдачи.
   function arrive() { place(3, false); }
 
-  // Кассир отметил выдачу: финиш. quiet — заявку открыли заново после выдачи, без салюта.
+  // Игрушка выдана: финиш. quiet — заявку открыли заново после выдачи, без салюта.
   function finish(quiet) {
     place(3, true);
     if (quiet) return;

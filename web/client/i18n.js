@@ -15,35 +15,31 @@ const KY = {
   regTitle: 'Чекти каттоо',
   regSub: 'Кассада толтуруп, экранды кассирге көрсөтүңүз.',
   soldOut: 'Сувенирлер түгөндү, бирок утуш оюну уланууда: катталган ар бир чек — саякатка купон.',
-  msPhone: 'Телефон',
+  msPhone: 'Аты жана телефон',
   msReceipt: 'Чек',
   msConsent: 'Макулдук',
   msKassa: 'Касса',
-  phoneTitle: 'Телефон номери',
+  phoneTitle: 'Аты жана телефон',
+  namePh: 'Атыңыз',
   phoneHint: 'Эгер утуп алсаңыз, ушул номер аркылуу сиз менен байланышабыз. Бир номерден бир нече чек каттоого болот.',
   photoTitle: 'Чектин сүрөтү',
   photoAlt: 'Чектин сүрөтү',
-  photoHint: 'Толугу менен, чектин ылдыйкы жагындагы QR-код көрүнгөндөй',
+  photoHint: 'Толугу менен, чек жакшы окулгандай',
   consentTitle: 'Макулдук',
   consent: '<a href="rules.html" target="_blank">Акциянын эрежелерин</a> кабыл алам жана <a href="privacy.html" target="_blank">жеке маалыматтарды иштетүү саясатына</a> ылайык жеке маалыматтарымды иштетүүгө макулдук берем.',
-  wTitle: 'Өтүнмө кабыл алынды',
-  wText: 'Бул экранды кассирге көрсөтүңүз: ал чекти текшерип, ырастайт.',
-  wSouvenirYes: 'Кассир сизге сувенир — оюнчук караванды берет.',
-  wSouvenirNo: 'Сувенир бир номерге бир гана жолу, запаста болгонго чейин берилет. Бул чек боюнча сувенир берилбейт, бирок утуш оюнуна купон аласыз.',
-  codeLabel: 'Өтүнмөнүн коду',
-  showCashier: 'Кассирге көрсөтүү',
-  cvTitle: 'Кассир үчүн өтүнмөнүн коду',
-  cvHint: 'Кассир өтүнмөнү ушул код боюнча таап, чекти текшерет.',
-  cvClose: 'Жабуу',
   entryLabel: 'Купондун номери',
-  plate: 'Өтүнмөнүн коду',
-  wWait: 'Кассир чекти ырасташын күтүп жатабыз',
-  iTitle: 'Оюнчук караван сиздики!',
-  iTitleCoupon: 'Чек ырасталды!',
+  iTitleReg: 'Чек катталды!',
+  toyDueTitle: 'Сизге оюнчук тиешелүү — Coca‑Cola караваны',
+  swipeLabel: 'Кассада сүрүңүз →',
+  swipeAria: 'Оюнчукту алуу',
+  toyDueHint: 'Кассирдин көзүнчө манжаңыз менен сүрүңүз — ал оюнчукту берет. Оюнчук бир номерге бир гана жолу берилет.',
+  toyGivenTitle: 'Оюнчук берилди',
+  toyOther: 'Бул номер боюнча оюнчук мурда алынган. Чек утуш оюнуна катышат.',
+  toySoldOut: 'Сувенирлер түгөндү, бирок чек утуш оюнуна катышат.',
   iText: 'Купон жаңы жылдык караван менен <span class="prizes">8</span> саякаттын утуш оюнуна катышат. Купондун номери ушул бетте калат.',
   moreText: 'Комбо менен ар бир жаңы чек — дагы бир купон жана көбүрөөк мүмкүнчүлүк. Бир гана сыйлык утуп алууга болот.',
   another: 'Дагы бир чек каттоо',
-  cTitle: 'Өтүнмө жокко чыгарылды',
+  cTitle: 'Өтүнмө утуш оюнунан алынды',
   again: 'Чекти кайра каттоо',
   howTitle: '«Coca‑Cola караваны» акциясына кантип катышуу керек',
   how1b: 'Комбо сатып алыңыз',
@@ -65,8 +61,8 @@ const STRINGS = {
     processing: 'Обрабатываем фото…',
     replacePhoto: 'Заменить фото',
     takePhoto: 'Сфотографировать чек',
-    qrOk: 'QR-код чека распознан: ФД № {fd}, сумма {sum} сом',
-    qrNo: 'QR-код не распознан. Можно отправить так: кассир сверит чек вручную.',
+    nameErr: 'Введите имя',
+    givenAt: 'АЗС №{n} · {time}',
     fileBad: 'Не удалось открыть файл. Попробуйте другое фото.',
     phoneErr: 'Введите номер в формате +996 XXX XXX XXX',
     photoErr: 'Загрузите фото чека',
@@ -79,8 +75,8 @@ const STRINGS = {
     processing: 'Сүрөт иштетилүүдө…',
     replacePhoto: 'Сүрөттү алмаштыруу',
     takePhoto: 'Чекти сүрөткө тартуу',
-    qrOk: 'Чектин QR-коду таанылды: ФД № {fd}, суммасы {sum} сом',
-    qrNo: 'QR-код таанылган жок. Ушундай жөнөтсөңүз болот: кассир чекти кол менен текшерет.',
+    nameErr: 'Атыңызды жазыңыз',
+    givenAt: 'АЗС №{n} · {time}',
     fileBad: 'Файлды ачуу мүмкүн болгон жок. Башка сүрөттү колдонуп көрүңүз.',
     phoneErr: 'Номерди +996 XXX XXX XXX форматында киргизиңиз',
     photoErr: 'Чектин сүрөтүн жүктөңүз',
@@ -95,6 +91,11 @@ const SERVER_KY = [
   [/^Этот чек уже зарегистрирован\. Один чек/, () => 'Бул чек мурда катталган. Бир чекти бир гана жолу каттоого болот.'],
   [/^Не удалось зарегистрировать чек/, () => 'Чекти каттоо мүмкүн болгон жок. Кайра аракет кылыңыз.'],
   [/^Введите номер в формате/, () => STRINGS.ky.phoneErr],
+  [/^Введите имя/, () => STRINGS.ky.nameErr],
+  [/^Игрушка по этому номеру уже получена/, () => KY.toyOther],
+  [/^Игрушка по этой заявке уже выдана/, () => 'Бул өтүнмө боюнча оюнчук мурда берилген.'],
+  [/^Сувениры закончились/, () => KY.toySoldOut],
+  [/^Заявка не участвует/, () => 'Өтүнмө акцияга катышпайт.'],
   [/^Нужно согласие/, () => STRINGS.ky.consentErr],
   [/^Фото слишком большое/, () => 'Сүрөт өтө чоң (10 МБдан ашык).'],
   [/^Файл не похож на фото/, () => 'Файл сүрөткө окшобойт. Чектин сүрөтүн жүктөңүз.'],
@@ -136,6 +137,7 @@ const I18n = {
     document.querySelectorAll('[data-i18n-html]').forEach(el => { el.innerHTML = dict[el.dataset.i18nHtml]; });
     document.querySelectorAll('[data-i18n-aria]').forEach(el => { el.setAttribute('aria-label', dict[el.dataset.i18nAria]); });
     document.querySelectorAll('[data-i18n-alt]').forEach(el => { el.alt = dict[el.dataset.i18nAlt]; });
+    document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = dict[el.dataset.i18nPh]; });
     document.querySelectorAll('.lang-switch button').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === this.lang));
     try { localStorage.setItem(LANG_KEY, this.lang); } catch {}
     document.dispatchEvent(new CustomEvent('langchange'));
@@ -148,6 +150,7 @@ const I18n = {
     document.querySelectorAll('[data-i18n-html]').forEach(el => { this.ru[el.dataset.i18nHtml] = el.innerHTML; });
     document.querySelectorAll('[data-i18n-aria]').forEach(el => { this.ru[el.dataset.i18nAria] = el.getAttribute('aria-label'); });
     document.querySelectorAll('[data-i18n-alt]').forEach(el => { this.ru[el.dataset.i18nAlt] = el.alt; });
+    document.querySelectorAll('[data-i18n-ph]').forEach(el => { this.ru[el.dataset.i18nPh] = el.placeholder; });
 
     document.querySelectorAll('.lang-switch button').forEach(b =>
       b.addEventListener('click', () => this.apply(b.dataset.lang)));

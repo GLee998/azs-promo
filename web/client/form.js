@@ -1,17 +1,16 @@
-// Мобильная форма регистрации чека: клиент заполняет её на кассе, кассир подтверждает чек.
-// Каждый подтверждённый чек — купон в розыгрыше, сувенир выдаётся один раз на номер.
+// Мобильная форма регистрации чека: клиент заполняет её на кассе и сразу получает купон.
+// Игрушку он гасит свайпом на глазах у кассира — одна на номер телефона.
 
 const $ = id => document.getElementById(id);
-const state = { photo: null, fiscal: null, decoding: null, qr: null, ticket: null };
+const state = { photo: null, ticket: null };
 const t = (key, vars) => I18n.t(key, vars);
 const STATION = new URLSearchParams(location.search).get('azs') || '';
 const TICKET_KEY = 'karavan_ticket';
-let pollTimer = null;
 
 function show(el, on = true) { el.classList.toggle('hidden', !on); }
 
 // Поле, к которому относится сообщение об ошибке: для экранного диктора и подсветки рамки.
-const ERR_FIELD = { phoneErr: 'phone', photoErr: 'photo', consentErr: 'consent' };
+const ERR_FIELD = { nameErr: 'name', phoneErr: 'phone', photoErr: 'photo', consentErr: 'consent' };
 
 function setError(id, text) {
   $(id).textContent = text || '';
@@ -44,26 +43,8 @@ api('/api/config').then(c => {
 // Номер телефона: normalizePhone и formatPhone из phone.js.
 const { normalizePhone, formatPhone } = window.Phone;
 
-// QR-код фискального чека. Кыргызская ККМ онлайн ведёт на сервис ГНС, сумма в тыйынах:
-//   https://tax.salyk.kg/tax-web-control/client/api/v1/ticket?date=20260618T1803&sum=39800
-//     &fn_number=...&regNumber=...&tin=...&type=3&operation_type=1&fd_number=...&fm=...
-// Поддерживаем и короткую запись t=...&s=398.00&fn=...&i=...&fp=...
-function parseReceiptQr(text) {
-  if (!text || !/fn(_number)?=/.test(text)) return null;
-  const query = text.includes('?') ? text.slice(text.indexOf('?') + 1) : text;
-  const p = new URLSearchParams(query.trim());
-  const get = (...keys) => keys.map(k => p.get(k)).find(Boolean) || null;
-  const f = {
-    fn: get('fn_number', 'fn'),
-    fd: get('fd_number', 'i'),
-    fm: get('fm', 'fp'),
-    sum: get('sum', 's'),
-    date: get('date', 't'),
-  };
-  // Сумма без точки — в тыйынах (39800 = 398.00 сом).
-  if (f.sum && /^\d+$/.test(f.sum)) f.sum = (Number(f.sum) / 100).toFixed(2);
-  return f.fn && f.fd && f.fm ? f : null;
-}
+const cleanName = v => v.trim().split(/\s+/).join(' ');
+const nameOk = v => { const n = cleanName(v); return n.length >= 2 && n.length <= 60; };
 
 function loadImage(file) {
   return new Promise((resolve, reject) => {
@@ -83,51 +64,6 @@ function drawScaled(img, maxSide) {
   return c;
 }
 
-// Распознаём QR библиотекой zxing (WebAssembly): на шумных фото термочека она читает
-// там, где jsQR сдаётся. Модуль (~1 МБ) начинаем качать заранее, пока клиент читает страницу.
-// Без WebAssembly (старый браузер) или если модуль не скачался — остаётся jsQR.
-const ZX = window.ZXingWASM;
-const zxReady = ZX
-  ? Promise.resolve()
-      .then(() => ZX.prepareZXingModule({
-        overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? 'shared/vendor/' + path : prefix + path },
-        fireImmediately: true,
-      }))
-      .then(() => true, () => false)
-  : Promise.resolve(false);
-
-const imageData = c => c.getContext('2d').getImageData(0, 0, c.width, c.height);
-
-async function decodeQr(img) {
-  if (await zxReady) {
-    // Почти полное разрешение: на фото всего чека QR занимает малую часть кадра.
-    for (const side of [2400, 1200]) {
-      try {
-        const res = await ZX.readBarcodes(imageData(drawScaled(img, side)),
-          { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 });
-        const f = res.length && parseReceiptQr(res[0].text);
-        if (f) return f;
-      } catch {}
-    }
-  }
-  if (typeof jsQR !== 'function') return null;
-  for (const side of [1600, 1000, 700]) {
-    const c = drawScaled(img, side);
-    const res = jsQR(imageData(c).data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
-    if (res) return parseReceiptQr(res.data);
-  }
-  return null;
-}
-
-// Подсказка под фото: храним ключ, чтобы перевести её при смене языка.
-function setQr(key) {
-  state.qr = key;
-  const status = $('qrStatus');
-  status.className = 'qr-status' + ({ qrOk: ' ok', qrNo: ' warn', fileBad: ' warn' }[key] || '');
-  status.textContent = t(key, state.fiscal || {});
-  show(status);
-}
-
 if (STATION) {
   $('stationChip').textContent = t('station', { n: STATION });
   show($('stationChip'));
@@ -137,7 +73,6 @@ $('photo').addEventListener('change', async e => {
   const file = e.target.files[0];
   if (!file) return;
   setError('photoErr');
-  setQr('processing');
   try {
     const img = await loadImage(file);
     // Сжимаем перед отправкой: на мобильном интернете это заметно быстрее.
@@ -149,26 +84,19 @@ $('photo').addEventListener('change', async e => {
     show($('uploadHint'), false);
     $('uploadBox').classList.add('has-photo');
     $('uploadText').textContent = t('replacePhoto');
-
-    // Пока распознаём, клиент может выбрать другое фото: результат старого тогда не нужен.
-    state.fiscal = null;
-    const decoding = state.decoding = decodeQr(img).catch(() => null);
-    const fiscal = await decoding;
-    if (state.decoding !== decoding) return;
-    state.decoding = null;
-    state.fiscal = fiscal;
-    setQr(state.fiscal ? 'qrOk' : 'qrNo');
     race('update');
-    // Чек готов: следующий шаг — номер телефона.
-    if (!normalizePhone($('phone').value)) {
+    // Чек готов: следующий шаг — имя и телефон.
+    if (!nameOk($('name').value)) {
       $('phoneField').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      $('phone').focus({ preventScroll: true });
+      $('name').focus({ preventScroll: true });
     }
   } catch {
     state.photo = null;
-    setQr('fileBad');
+    setError('photoErr', t('fileBad'));
   }
 });
+
+$('name').addEventListener('input', () => setError('nameErr'));
 
 $('phone').addEventListener('focus', () => {
   if (!$('phone').value) $('phone').value = '+996 ';
@@ -185,13 +113,15 @@ $('phone').addEventListener('input', e => {
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const phone = normalizePhone($('phone').value);
+  const name = nameOk($('name').value) ? cleanName($('name').value) : '';
   const consent = $('consent').checked;
+  setError('nameErr', name ? '' : t('nameErr'));
   setError('phoneErr', phone ? '' : t('phoneErr'));
   setError('photoErr', state.photo ? '' : t('photoErr'));
   setError('consentErr', consent ? '' : t('consentErr'));
   setError('submitErr');
   // Ошибки выше кнопки: ведём к первой, иначе кажется, что кнопка не сработала.
-  const firstBad = !state.photo ? 'photo' : !phone ? 'phone' : !consent ? 'consent' : null;
+  const firstBad = !state.photo ? 'photo' : !name ? 'name' : !phone ? 'phone' : !consent ? 'consent' : null;
   if (firstBad) {
     const box = firstBad === 'photo' ? $('uploadBox') : $(firstBad);
     box.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -202,20 +132,12 @@ $('form').addEventListener('submit', async e => {
   $('submit').disabled = true;
   $('submit').textContent = t('checking');
   try {
-    // Отправили, пока QR ещё распознаётся: дождёмся, иначе реквизиты чека не уйдут.
-    if (state.decoding) await state.decoding;
     const fd = new FormData();
+    fd.append('name', name);
     fd.append('phone', phone);
     fd.append('consent', 'true');
     fd.append('station', STATION);
     fd.append('photo', state.photo, 'receipt.jpg');
-    if (state.fiscal) {
-      fd.append('fn', state.fiscal.fn);
-      fd.append('fd', state.fiscal.fd);
-      fd.append('fm', state.fiscal.fm);
-      fd.append('receipt_sum', state.fiscal.sum || '');
-      fd.append('receipt_date', state.fiscal.date || '');
-    }
     const r = await api('/api/registrations', { method: 'POST', form: fd });
     saveTicket(r.token);
     openTicket(r);
@@ -244,52 +166,102 @@ function forgetTicket() {
 function openTicket(r, scroll = true) {
   show($('formCard'), false);
   show($('ticket'));
-  document.querySelectorAll('[data-code]').forEach(el => { el.textContent = r.code; });
   race('arrive');
-  clearInterval(pollTimer);
-  if (r.status === 'waiting') pollTimer = setInterval(poll, 4000);
   renderStatus(r, false);
-  if (r.status === 'issued') race('finish', true);
+  if (r.toy !== 'due') race('finish', true);
   // К самой заявке, а не к полосе прогресса: иначе липкая полоса закрывает заголовок.
   if (scroll) $('ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+const hhmm = iso => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
 function renderStatus(r, celebrate) {
   state.ticket = r;
-  show($('stWaiting'), r.status === 'waiting');
-  show($('stIssued'), r.status === 'issued' || r.status === 'disqualified');
-  show($('stCancelled'), r.status === 'cancelled');
-  $('ticket').classList.toggle('is-waiting', r.status === 'waiting');
+  const active = r.status === 'issued';
+  show($('stIssued'), active);
+  show($('stCancelled'), !active);
+  if (!active) { stopClock(); $('cancelReason').textContent = I18n.server(r.reason || ''); return; }
+  $('ticketName').textContent = r.name || '';
   $('entryNum').textContent = r.entry || '';
   show($('entryNumber'), !!r.entry);
-  // Сувенир: при ожидании — положен ли он по этому чеку, после подтверждения — выдан ли.
-  show($('wSouvenirYes'), r.souvenir_due !== false);
-  show($('wSouvenirNo'), r.souvenir_due === false);
-  show($('iTitleSouvenir'), !!r.souvenir);
-  show($('iTitleCoupon'), !r.souvenir);
-  if (r.status === 'cancelled') $('cancelReason').textContent = I18n.server(r.reason || '');
-  if (r.status !== 'waiting') {
-    clearInterval(pollTimer);
-    closeCashierView();
-    if (r.status === 'issued' && celebrate) race('finish');
+  show($('toyDue'), r.toy === 'due');
+  show($('toyGiven'), r.toy === 'given');
+  show($('toyOther'), r.toy === 'given_other');
+  show($('toySoldOut'), r.toy === 'sold_out');
+  if (r.toy === 'given') {
+    $('toyGivenMeta').textContent = r.issued_station
+      ? t('givenAt', { n: r.issued_station, time: hhmm(r.issued_at) }) : hhmm(r.issued_at);
+  }
+  if (r.toy === 'due') { startClock(); keepScreenOn(); } else stopClock();
+  if (celebrate) race('finish');
+}
+
+// Живые часы на экране выдачи: по ним кассир отличает экран от скриншота.
+let clockTimer = null;
+function tick() { $('liveClock').textContent = new Date().toLocaleTimeString('ru-RU'); }
+function startClock() { tick(); if (!clockTimer) clockTimer = setInterval(tick, 1000); }
+function stopClock() { clearInterval(clockTimer); clockTimer = null; }
+
+// Экран не гаснет, пока клиент идёт к кассе с телефоном.
+let wakeLock = null;
+async function keepScreenOn() {
+  if (wakeLock) return;
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.ticket && state.ticket.toy === 'due') { wakeLock = null; keepScreenOn(); }
+});
+
+// ---------- свайп «Проведите у кассы» ----------
+
+async function redeem() {
+  const token = loadTicket();
+  if (!token) return;
+  $('swipe').classList.add('busy');
+  setError('redeemErr');
+  try {
+    const r = await api('/api/registrations/redeem/' + encodeURIComponent(token), { method: 'POST' });
+    renderStatus(r, true);
+  } catch (err) {
+    // Игрушку уже выдали (двойной тап, другая заявка номера) или запас кончился: показываем актуальный статус.
+    try { renderStatus(await api('/api/registrations/status/' + encodeURIComponent(token)), false); } catch {}
+    if (state.ticket && state.ticket.toy === 'due') setError('redeemErr', I18n.server(err.message));
+  } finally {
+    $('swipe').classList.remove('busy');
+    knobTo(0);
   }
 }
 
-async function poll() {
-  const token = loadTicket();
-  if (!token) return;
-  try {
-    const r = await api('/api/registrations/status/' + encodeURIComponent(token));
-    renderStatus(r, true);
-  } catch {}
+const knob = $('swipeKnob');
+let drag = null;
+function maxX() { return $('swipe').clientWidth - knob.offsetWidth - 8; }
+function knobTo(x) { knob.style.transform = `translateX(${x}px)`; }
+knob.addEventListener('pointerdown', e => {
+  drag = { start: e.clientX, x: 0 };
+  knob.setPointerCapture(e.pointerId);
+});
+knob.addEventListener('pointermove', e => {
+  if (!drag) return;
+  drag.x = Math.max(0, Math.min(maxX(), e.clientX - drag.start));
+  knobTo(drag.x);
+});
+function endDrag() {
+  if (!drag) return;
+  const done = drag.x >= maxX() * 0.85;
+  drag = null;
+  if (done) { knobTo(maxX()); redeem(); } else knobTo(0);
 }
+knob.addEventListener('pointerup', endDrag);
+knob.addEventListener('pointercancel', endDrag);
+// С клавиатуры и экранного диктора — обычное нажатие (свайпом их пользователи не воспользуются).
+knob.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); redeem(); } });
 
 function newReceipt() {
   forgetTicket();
   $('form').reset();
-  Object.assign(state, { photo: null, fiscal: null, decoding: null, qr: null, ticket: null });
+  Object.assign(state, { photo: null, ticket: null });
+  stopClock();
   show($('preview'), false);
-  show($('qrStatus'), false);
   show($('phoneOk'), false);
   show($('camIcon'));
   show($('uploadHint'));
@@ -303,9 +275,11 @@ function newReceipt() {
 $('again').addEventListener('click', newReceipt);
 // Ещё один чек тем же номером: номер оставляем в поле, чтобы не набирать заново.
 $('another').addEventListener('click', () => {
-  const phone = $('phone').value || (state.ticket && state.ticket.phone) || '';
+  const phone = $('phone').value;
+  const name = $('name').value || (state.ticket && state.ticket.name) || '';
   newReceipt();
   if (phone) { $('phone').value = phone; show($('phoneOk'), !!normalizePhone(phone)); }
+  if (name) $('name').value = name;
   $('formCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 
@@ -317,52 +291,19 @@ $('another').addEventListener('click', () => {
   if (!token) return;
   try {
     const r = await api('/api/registrations/status/' + encodeURIComponent(token));
-    openTicket(r, r.status === 'waiting');
+    openTicket(r, r.toy === 'due');
   } catch (err) {
     if (err.status === 404) forgetTicket();
   }
 })();
-
-// ---------- режим «Показать кассиру»: код на весь экран, экран не гаснет ----------
-
-let wakeLock = null;
-
-async function keepScreenOn() {
-  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
-}
-
-function openCashierView() {
-  show($('cashierView'));
-  document.body.classList.add('no-scroll');
-  keepScreenOn();
-  $('cvClose').focus();
-}
-
-function closeCashierView() {
-  if ($('cashierView').classList.contains('hidden')) return;
-  show($('cashierView'), false);
-  document.body.classList.remove('no-scroll');
-  wakeLock?.release().catch(() => {});
-  wakeLock = null;
-  $('showCashier').focus({ preventScroll: true });
-}
-
-$('showCashier').addEventListener('click', openCashierView);
-$('cvClose').addEventListener('click', closeCashierView);
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCashierView(); });
-// Браузер снимает блокировку экрана, когда вкладку сворачивают: возвращаем её.
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !$('cashierView').classList.contains('hidden')) keepScreenOn();
-});
 
 // Смена языка: переводим всё, что form.js подставил сам. Ошибки проверки скрываем,
 // они появятся снова на нужном языке при следующей отправке.
 function applyLang() {
   if (STATION) $('stationChip').textContent = t('station', { n: STATION });
   $('uploadText').textContent = t(state.photo ? 'replacePhoto' : 'takePhoto');
-  if (state.qr) setQr(state.qr);
   if (!$('submit').disabled) $('submit').textContent = t('submit');
-  ['phoneErr', 'photoErr', 'consentErr', 'submitErr'].forEach(id => setError(id));
+  ['nameErr', 'phoneErr', 'photoErr', 'consentErr', 'submitErr', 'redeemErr'].forEach(id => setError(id));
   renderPrizes();
   if (state.ticket) renderStatus(state.ticket, false);
 }

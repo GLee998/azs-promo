@@ -63,7 +63,7 @@ function enter() {
 // ---------- состояние ----------
 
 async function load() {
-  state = await adminApi('/api/admin/draw?only_checked=' + $('onlyChecked').checked);
+  state = await adminApi('/api/admin/draw');
   $('prizes').textContent = state.prizes;
   $('eligible').textContent = state.eligible;
   $('reserves').textContent = state.reserves;
@@ -77,7 +77,6 @@ async function load() {
   }
 }
 
-$('onlyChecked').addEventListener('change', load);
 
 $('run').addEventListener('click', async () => {
   show($('runErr'), false);
@@ -85,7 +84,7 @@ $('run').addEventListener('click', async () => {
   if (!confirm(`Провести розыгрыш ${n} поездок среди ${state.eligible} участников? Результат сохранится, повторно провести розыгрыш будет нельзя.`)) return;
   $('run').disabled = true;
   try {
-    const d = await adminApi('/api/admin/draw', { method: 'POST', json: { only_checked: $('onlyChecked').checked } });
+    const d = await adminApi('/api/admin/draw', { method: 'POST', json: {} });
     const entries = await fetchEntries();
     renderDraw(d, true, entries);
   } catch (err) {
@@ -140,10 +139,10 @@ function renderDraw(d, animate, entries = []) {
 
   $('winners').innerHTML = `
     <table class="winners">
-      <thead><tr><th>Место</th><th>Купон</th><th>Телефон</th><th>Заявка</th><th>АЗС</th><th></th></tr></thead>
+      <thead><tr><th>Место</th><th>Купон</th><th>Имя</th><th>Телефон</th><th>Заявка</th><th>АЗС</th><th></th></tr></thead>
       <tbody>${d.winners.slice().sort((a, b) => a.place - b.place || a.id - b.id).map(w => `
         <tr class="${w.replaced_reason ? 'replaced' : ''}">
-          <td>${w.reserve ? `запасной ${w.place - state.prizes}` : w.place}</td><td><b>${esc(w.entry)}</b></td><td>${esc(w.phone)}</td><td>${esc(w.code)}</td>
+          <td>${w.reserve ? `запасной ${w.place - state.prizes}` : w.place}</td><td><b>${esc(w.entry)}</b></td><td>${esc(w.name || '')}</td><td>${esc(w.phone)}</td><td>${esc(w.code)}</td>
           <td>${w.station ? '№' + esc(w.station) : ''}</td>
           <td>${w.replaced_reason ? `<span class="hint">переигран: ${esc(w.replaced_reason)}</span>`
             : `<button class="btn small secondary" data-redraw="${w.id}" type="button">Переиграть</button>`}</td>
@@ -154,7 +153,7 @@ function renderDraw(d, animate, entries = []) {
   $('auditData').innerHTML = `
     <div><span class="hint">Проведён</span><b>${new Date(d.created_at).toLocaleString('ru-RU')}</b></div>
     <div><span class="hint">Купонов</span><b>${d.entries_count}</b></div>
-    <div><span class="hint">Условие</span><b>${d.only_checked ? 'покупка сверена' : 'все подтверждённые чеки'}</b></div>
+    <div><span class="hint">Условие</span><b>${d.only_checked ? 'покупка сверена' : 'все чеки, кроме снятых'}</b></div>
     <div class="hash"><span class="hint">SHA-256 списка участников</span><code>${esc(d.entries_hash)}</code></div>`;
   show($('audit'));
 }

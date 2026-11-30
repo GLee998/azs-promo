@@ -14,9 +14,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const STATUS = {
-  waiting: 'Ждёт кассы',
-  issued: 'Чек подтверждён',
-  cancelled: 'Отменена',
+  waiting: 'Ждала кассы (старая)',
+  issued: 'В розыгрыше',
+  cancelled: 'Отменена (старая)',
   disqualified: 'Снята с розыгрыша',
 };
 
@@ -98,9 +98,6 @@ async function loadStats() {
 function renderStats(s) {
   const tiles = [
     [s.total, 'всего регистраций'],
-    [s.waiting, 'ждут кассы'],
-    [s.unchecked, 'подтверждено, покупка не сверена'],
-    [s.cancelled, 'отменено'],
     [s.disqualified, 'снято с розыгрыша'],
     [`${s.souvenirs} / ${s.souvenirs_total}`, 'сувениров выдано'],
     [s.issued, 'купонов в розыгрыше'],
@@ -126,7 +123,6 @@ function render() {
 function card(a) {
   const date = new Date(a.created_at).toLocaleString('ru-RU');
   const issued = a.issued_at ? new Date(a.issued_at).toLocaleString('ru-RU') : null;
-  const src = a.fiscal_source === 'qr' ? 'из QR' : a.fiscal_source === 'cashier' ? 'введены кассиром' : '';
   return `
   <article class="card app" data-id="${a.id}">
     <div><button class="photo-btn" type="button" data-photo="${a.id}" aria-label="Открыть фото чека"><img alt=""></button></div>
@@ -135,15 +131,9 @@ function card(a) {
         ${a.entry ? `<span class="tag pink">${esc(a.entry)}</span>` : ''}
         ${a.souvenir ? '<span class="tag issued">Сувенир</span>' : ''}
         ${a.returned ? '<span class="tag disqualified">Возврат</span>' : ''}</h3>
-      <div class="meta"><span>${date}</span><span>${esc(a.phone)}</span>${a.station ? `<span>QR АЗС №${esc(a.station)}</span>` : ''}${a.receipt_sum ? `<span>${esc(a.receipt_sum)} сом</span>` : ''}</div>
-      ${issued ? `<div class="meta">Подтверждён ${issued}${a.issued_station ? ` на АЗС №${esc(a.issued_station)}` : ''}</div>` : ''}
+      <div class="meta"><span>${date}</span>${a.name ? `<b>${esc(a.name)}</b>` : ''}<span>${esc(a.phone)}</span>${a.station ? `<span>QR АЗС №${esc(a.station)}</span>` : ''}${a.receipt_sum ? `<span>${esc(a.receipt_sum)} сом</span>` : ''}</div>
+      ${issued && a.souvenir ? `<div class="meta">Игрушка выдана ${issued}${a.issued_station ? ` на АЗС №${esc(a.issued_station)}` : ''}</div>` : ''}
       ${a.reason ? `<div class="meta">Причина: ${esc(a.reason)}</div>` : ''}
-      <div class="fiscal-read">${a.fn ? `Чек: ФН ${esc(a.fn)}, ФД ${esc(a.fd)}, ФМ ${esc(a.fm)}${src ? ` (${src})` : ''}` : 'Реквизиты чека ещё не введены'}</div>
-
-      <div class="checks">
-        <label><input type="checkbox" data-c="check_purchase" ${a.check_purchase ? 'checked' : ''}> Покупка сверена с продажами</label>
-        <label><input type="checkbox" data-c="returned" ${a.returned ? 'checked' : ''}> Был возврат</label>
-      </div>
 
       <div class="actions">
         ${a.status === 'issued' ? '<button class="btn small secondary" data-act="disqualify">Снять с розыгрыша</button>' : ''}
@@ -210,7 +200,7 @@ $('list').addEventListener('click', async e => {
   const el = e.target;
   const action = el.dataset.act;
   if (action === 'disqualify') {
-    const reason = prompt('Причина снятия с розыгрыша', 'Покупка не подтверждена выгрузкой продаж');
+    const reason = prompt('Причина снятия с розыгрыша', 'Повторная регистрация чека');
     if (reason === null) return;
     act(el, id => adminApi(`/api/admin/registrations/${id}/disqualify`, { method: 'POST', json: { reason } }));
   } else if (action === 'restore') {
@@ -230,23 +220,7 @@ $('statusFilter').addEventListener('change', () => { page = 1; load(); });
 $('prev').addEventListener('click', () => { page -= 1; load(); scrollTo({ top: 0 }); });
 $('next').addEventListener('click', () => { page += 1; load(); scrollTo({ top: 0 }); });
 
-// ---------- сверка и выгрузка ----------
-
-$('importFile').addEventListener('change', async e => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const fd = new FormData();
-  fd.append('file', file);
-  $('importResult').textContent = 'Загружаем…';
-  try {
-    const r = await adminApi(`/api/admin/import/${$('importKind').value}`, { method: 'POST', form: fd });
-    $('importResult').textContent = `Строк в файле: ${r.rows}, совпало с регистрациями: ${r.matched}.`;
-    load();
-  } catch (err) {
-    $('importResult').textContent = err.message;
-  }
-  e.target.value = '';
-});
+// ---------- выгрузка ----------
 
 $('export').addEventListener('click', async () => {
   try {

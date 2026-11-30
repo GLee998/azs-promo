@@ -610,3 +610,22 @@ table.winners { width: 100%; border-collapse: collapse; font-size: 15px; }
 .souvenir-left.out { color: var(--warn); }
 .slot.reserve { opacity: .75; }
 .slot.reserve .slot-place { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.4); }
+
+/* Экран заявки: игрушка гасится свайпом на глазах у кассира. Живые часы отличают экран от скриншота. */
+.ticket-name { margin-top: 4px !important; font-weight: 600; color: var(--muted); }
+.toy-box { margin: 20px auto 16px; max-width: 26em; padding: 18px 16px; border-radius: var(--r-lg); background: var(--night); color: var(--white); }
+.toy-box.given { background: var(--ok); }
+.toy-title { font: 600 18px/1.3 var(--display); margin: 0 auto 10px !important; }
+.toy-meta { font: 400 22px/1.3 var(--plate-font); }
+.live-clock { font: 400 32px/1 var(--plate-font); letter-spacing: .04em; margin-bottom: 14px; }
+.toy-hint { font-size: 14px; opacity: .85; margin-top: 12px !important; }
+.toy-box .error { background: var(--bad-bg); color: var(--bad); border-radius: var(--r-sm); padding: 8px 12px; margin-top: 10px; }
+.swipe { position: relative; height: 64px; border-radius: 99px; overflow: hidden; touch-action: none; user-select: none;
+  background: linear-gradient(90deg, var(--pink-deep), var(--pink), var(--pink-light), var(--pink), var(--pink-deep));
+  background-size: 300% 100%; animation: swipe-shine 3s linear infinite; }
+@keyframes swipe-shine { to { background-position: -300% 0; } }
+.swipe-label { position: absolute; inset: 0; display: grid; place-items: center; padding-left: 56px; font-weight: 700; font-size: 17px; pointer-events: none; }
+.swipe-knob { position: absolute; left: 4px; top: 4px; width: 56px; height: 56px; border: 0; border-radius: 50%; background: var(--white); cursor: grab;
+  display: grid; place-items: center; padding: 0; box-shadow: 0 4px 10px rgba(0,0,0,.25); touch-action: none; }
+.swipe-knob img { width: 38px; height: auto; }
+.swipe.busy { opacity: .7; pointer-events: none; }

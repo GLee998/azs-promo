@@ -68,7 +68,7 @@ check "restore --replace: relative path works, working db renamed, never dropped
 if [ -n "$real_docker" ]; then
   mkdir -p "$tmp/c/deploy" "$tmp/c/backend"
   cp "$deploy/docker-compose.yml" "$deploy/Caddyfile" "$tmp/c/deploy/"
-  printf '%s\n' POSTGRES_PASSWORD=x CLIENT_HOST=a.localhost KASSA_HOST=b.localhost ADMIN_HOST=c.localhost \
+  printf '%s\n' POSTGRES_PASSWORD=x CLIENT_HOST=a.localhost ADMIN_HOST=c.localhost \
     TEST_RL_REG_IP=1000000 > "$tmp/c/deploy/.env"
   limits=$("$real_docker" compose -f "$tmp/c/deploy/docker-compose.yml" --profile test config --format json 2>/dev/null | python3 -c '
 import json, sys

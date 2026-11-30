@@ -68,7 +68,7 @@
       </div>
       <ol class="milestones" id="milestones">
         <li><span class="dot">1</span><span data-i18n="msReceipt">Чек</span></li>
-        <li><span class="dot">2</span><span data-i18n="msPhone">Телефон</span></li>
+        <li><span class="dot">2</span><span data-i18n="msPhone">Имя и телефон</span></li>
         <li><span class="dot">3</span><span data-i18n="msConsent">Согласие</span></li>
         <li><span class="dot">✓</span><span data-i18n="msKassa">Касса</span></li>
       </ol>
@@ -83,15 +83,16 @@
             <img id="preview" class="hidden" alt="Фото чека" data-i18n-alt="photoAlt">
             <img class="cam" id="camIcon" src="shared/img/3d/camera_with_flash_3d.png" alt="" width="256" height="256">
             <b id="uploadText">Сфотографировать чек</b>
-            <span class="hint" id="uploadHint" data-i18n="photoHint">Целиком, чтобы был виден QR-код внизу чека</span>
+            <span class="hint" id="uploadHint" data-i18n="photoHint">Целиком, чтобы чек хорошо читался</span>
             <input id="photo" type="file" accept="image/*" capture="environment" aria-describedby="photoErr">
           </label>
-          <div class="qr-status hidden" id="qrStatus" role="status"></div>
           <div class="error hidden" id="photoErr"></div>
         </div>
 
         <div class="field" id="phoneField">
-          <div class="field-head"><span class="n">2</span><h3 data-i18n="phoneTitle">Номер телефона</h3></div>
+          <div class="field-head"><span class="n">2</span><h3 data-i18n="phoneTitle">Имя и телефон</h3></div>
+          <input id="name" type="text" autocomplete="given-name" maxlength="60" placeholder="Ваше имя" data-i18n-ph="namePh" aria-label="Имя" aria-describedby="nameErr" style="margin-bottom:10px">
+          <div class="error hidden" id="nameErr"></div>
           <label for="phone" class="hint" data-i18n="phoneHint">По этому номеру с вами свяжутся, если вы выиграете. С одного номера можно зарегистрировать несколько чеков.</label>
           <div class="phone-wrap">
             <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+996 700 123 456" required aria-describedby="phoneErr">
@@ -117,51 +118,42 @@
     <section class="panel ticket hidden" id="ticket" aria-live="polite">
       <span class="finish-car"><img src="shared/img/toy-caravan.webp" alt="" width="720" height="391"></span>
 
-      <div id="stWaiting">
-        <h2 data-i18n="wTitle">Заявка принята</h2>
-        <p data-i18n="wText">Покажите этот экран кассиру: он сверит и подтвердит чек.</p>
-        <p class="souvenir-line" id="wSouvenirYes" data-i18n="wSouvenirYes">Кассир выдаст вам сувенир — игрушечный караван.</p>
-        <p class="souvenir-line muted hidden" id="wSouvenirNo" data-i18n="wSouvenirNo">Сувенир выдаётся один раз на номер, пока есть в наличии. По этому чеку его не будет, но купон в розыгрыше вы получите.</p>
-        <div class="code-label" data-i18n="codeLabel">Код заявки</div>
-        <div class="plate xl" data-i18n-aria="plate" aria-label="Код заявки">
-          <span class="region">01</span>
-          <span class="num" data-code></span>
-          <span class="reg"><i></i><span>KG</span></span>
-        </div>
-        <button class="btn show-btn" id="showCashier" type="button" data-i18n="showCashier">Показать кассиру</button>
-        <div><span class="waiting-line"><span class="pulse"></span><span data-i18n="wWait">Ждём, когда кассир подтвердит чек</span></span></div>
-      </div>
-
       <div id="stIssued" class="hidden">
-        <h2 id="iTitleSouvenir" data-i18n="iTitle">Игрушечный караван ваш!</h2>
-        <h2 class="hidden" id="iTitleCoupon" data-i18n="iTitleCoupon">Чек подтверждён!</h2>
-        <p data-i18n-html="iText">Купон участвует в розыгрыше: <span class="prizes-word">8 поездок</span> на новогоднем караване. Номер купона останется на этой странице.</p>
+        <h2 data-i18n="iTitleReg">Чек зарегистрирован!</h2>
+        <p class="ticket-name" id="ticketName"></p>
         <span class="entry-number hidden" id="entryNumber"><span data-i18n="entryLabel">Номер купона</span> <b id="entryNum"></b></span>
+
+        <div class="toy-box hidden" id="toyDue">
+          <p class="toy-title" data-i18n="toyDueTitle">Вам положена игрушка — караван Coca‑Cola</p>
+          <div class="live-clock" id="liveClock" aria-hidden="true"></div>
+          <div class="swipe" id="swipe">
+            <span class="swipe-label" data-i18n="swipeLabel">Проведите у кассы →</span>
+            <button class="swipe-knob" id="swipeKnob" type="button" data-i18n-aria="swipeAria" aria-label="Получить игрушку">
+              <img src="shared/img/caravan-truck.svg" alt="">
+            </button>
+          </div>
+          <p class="toy-hint" data-i18n="toyDueHint">Проведите пальцем на глазах у кассира — он отдаст игрушку. Игрушка выдаётся один раз на номер.</p>
+          <div class="error hidden" id="redeemErr" role="alert"></div>
+        </div>
+        <div class="toy-box given hidden" id="toyGiven">
+          <p class="toy-title">✓ <span data-i18n="toyGivenTitle">Игрушка выдана</span></p>
+          <p class="toy-meta" id="toyGivenMeta"></p>
+        </div>
+        <p class="souvenir-line muted hidden" id="toyOther" data-i18n="toyOther">Игрушка по этому номеру уже получена. Чек участвует в розыгрыше.</p>
+        <p class="souvenir-line muted hidden" id="toySoldOut" data-i18n="toySoldOut">Сувениры закончились, но чек участвует в розыгрыше.</p>
+
+        <p data-i18n-html="iText">Купон участвует в розыгрыше: <span class="prizes-word">8 поездок</span> на новогоднем караване. Номер купона останется на этой странице.</p>
         <p data-i18n="moreText">Каждый новый чек с комбо — ещё один купон и больше шансов. Выиграть можно один приз.</p>
         <button class="btn secondary" id="another" type="button" data-i18n="another">Зарегистрировать ещё чек</button>
       </div>
 
       <div id="stCancelled" class="hidden">
-        <h2 data-i18n="cTitle">Заявка отменена</h2>
+        <h2 data-i18n="cTitle">Заявка снята с розыгрыша</h2>
         <p id="cancelReason"></p>
         <button class="btn" id="again" type="button" data-i18n="again">Зарегистрировать чек заново</button>
       </div>
     </section>
 
-    </div>
-
-    <!-- Экран для кассира: только код заявки, крупно и контрастно. Экран телефона при этом не гаснет. -->
-    <div class="cashier-view hidden" id="cashierView" role="dialog" aria-modal="true" aria-labelledby="cvTitle">
-      <div class="cv-inner">
-        <p class="cv-title" id="cvTitle" data-i18n="cvTitle">Код заявки для кассира</p>
-        <div class="plate xxl">
-          <span class="region">01</span>
-          <span class="num" data-code></span>
-          <span class="reg"><i></i><span>KG</span></span>
-        </div>
-        <p class="cv-hint" data-i18n="cvHint">Кассир найдёт заявку по этому коду и сверит чек.</p>
-        <button class="btn secondary" id="cvClose" type="button" data-i18n="cvClose">Закрыть</button>
-      </div>
     </div>
 
     <h2 class="section-title" data-i18n="howTitle">Как участвовать в акции «Караван Coca‑Cola»</h2>
@@ -178,8 +170,6 @@
     <a href="privacy.html" data-i18n="footPrivacy">Политика обработки персональных данных</a>
   </footer>
 
-  <script src="shared/vendor/zxing-reader.js"></script>
-  <script src="shared/vendor/jsQR.js"></script>
   <script src="shared/vendor/gsap.min.js"></script>
   <script src="shared/vendor/confetti.browser.js"></script>
   <script src="shared/config.js"></script>

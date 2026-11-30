@@ -36,29 +36,13 @@
   <main class="wrap wide hidden" id="registryView">
     <div class="stats" id="stats"></div>
 
-    <section class="card">
-      <h2>Сверка с выгрузками кассы</h2>
-      <p class="hint" style="margin-top:0">CSV с колонками <code>fn;fd;fm</code>. Продажи отмечают «покупка сверена», возвраты снимают заявку с розыгрыша. Номер телефона при этом остаётся занятым: машинка уже выдана.</p>
-      <div class="filters" style="margin:0">
-        <select id="importKind">
-          <option value="sales">Продажи комбо</option>
-          <option value="returns">Возвраты</option>
-        </select>
-        <label class="btn small secondary" style="margin:0">
-          Загрузить CSV<input type="file" id="importFile" accept=".csv,text/csv" class="hidden">
-        </label>
-      </div>
-      <div class="hint" id="importResult"></div>
-    </section>
-
     <div class="filters">
-      <input type="search" id="q" placeholder="Поиск: телефон, код заявки, ФН/ФД/ФМ, номер участника" aria-label="Поиск по реестру">
+      <input type="search" id="q" placeholder="Поиск: имя, телефон, код заявки, номер купона" aria-label="Поиск по реестру">
       <select id="statusFilter" aria-label="Статус заявки">
         <option value="">Все статусы</option>
-        <option value="waiting">Ждут кассы</option>
-        <option value="issued">Чек подтверждён</option>
-        <option value="unchecked">Подтверждён, покупка не сверена</option>
-        <option value="cancelled">Отменены</option>
+        <option value="issued">В розыгрыше</option>
+        <option value="souvenir">Игрушка выдана</option>
+        <option value="no_souvenir">Без игрушки</option>
         <option value="disqualified">Сняты с розыгрыша</option>
       </select>
     </div>
@@ -73,10 +57,9 @@
     <section class="card">
       <h2>Как устроена проверка</h2>
       <ul class="steps">
-        <li><b>При регистрации</b> система проверяет номер и чек по общей базе всех АЗС. Номер, который уже получил машинку, и уже зарегистрированный чек не пропускаются, даже при одновременной регистрации на двух АЗС.</li>
-        <li><b>На кассе</b> кассир видит одобренную заявку, выдаёт машинку и отмечает выдачу. В этот момент номер получает одну заявку на розыгрыш.</li>
-        <li><b>Если машинку не выдали</b> за 3 часа или кассир отменил заявку, номер и чек освобождаются.</li>
-        <li><b>Перед розыгрышем</b> загрузите выгрузки продаж и возвратов. В розыгрыше участвуют заявки со статусом «машинка выдана».</li>
+        <li><b>При регистрации</b> клиент указывает имя, телефон и фото чека и сразу получает купон на розыгрыш. Чеки автоматически не проверяются.</li>
+        <li><b>На кассе</b> клиент на глазах у кассира проводит пальцем по кнопке на экране — выдача игрушки записывается с АЗС и временем. Игрушка одна на номер телефона: второй раз кнопка не появится.</li>
+        <li><b>Перед розыгрышем</b> просмотрите фото и снимите с розыгрыша дубли одного чека, не-чеки и чеки без комбо. В розыгрыше участвуют все остальные заявки.</li>
       </ul>
     </section>
   </main>

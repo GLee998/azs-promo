@@ -29,7 +29,6 @@ A-записи трёх адресов на IP сервера, например:
 | Адрес | Сайт |
 |---|---|
 | `karavan.example.kg` | форма клиента (на него ведёт QR на кассах) |
-| `kassa.karavan.example.kg` | касса |
 | `admin.karavan.example.kg` | реестр и розыгрыш |
 
 Для тестового стенда — ещё три записи (`test-…`). Без них стенд не нужен.
@@ -52,7 +51,6 @@ curl https://<CLIENT_HOST>/api/health                       # {"ok":true}
 ```bash
 cd /opt/karavan/deploy
 docker compose exec api python manage.py add-user marketing --role admin
-docker compose exec api python manage.py add-user azs7 --role cashier --station 7   # по одной на каждую АЗС
 docker compose exec api python manage.py set-password azs7     # забыли пароль
 docker compose exec api python manage.py disable-user azs7     # уволился
 ```

@@ -1,5 +1,5 @@
-# Три сайта акции на одном сервере. На каждом /api/* уходит в API, поэтому браузеру не нужен CORS.
-# Адреса сайтов задаются в deploy/.env (CLIENT_HOST, KASSA_HOST, ADMIN_HOST). HTTPS Caddy выпускает сам.
+# Два сайта акции на одном сервере (клиент и админка). На каждом /api/* уходит в API, поэтому браузеру не нужен CORS.
+# Адреса сайтов задаются в deploy/.env (CLIENT_HOST, ADMIN_HOST). HTTPS Caddy выпускает сам.
 
 (common) {
 	encode zstd gzip
@@ -10,7 +10,7 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
-		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'"
 		-Server
 	}
 	# Стили и скрипты в адресах несут версию (?v=), библиотеки и шрифты в vendor/ не меняются:
@@ -26,7 +26,7 @@
 	header @html Cache-Control "no-cache"
 }
 
-# Касса и админка: служебные страницы, без поисковиков и без встраивания в чужие сайты.
+# Админка: служебная страница, без поисковиков и без встраивания в чужие сайты.
 (staff) {
 	header {
 		X-Frame-Options DENY
@@ -49,11 +49,6 @@
 	import site api client
 }
 
-{$KASSA_HOST} {
-	import site api kassa
-	import staff
-}
-
 {$ADMIN_HOST} {
 	import site api admin
 	import staff
@@ -63,11 +58,6 @@
 
 {$TEST_CLIENT_HOST} {
 	import site api-test test/client
-}
-
-{$TEST_KASSA_HOST} {
-	import site api-test test/kassa
-	import staff
 }
 
 {$TEST_ADMIN_HOST} {

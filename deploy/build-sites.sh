@@ -5,13 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; . deploy/.env; set +a
 
-for site in client kassa admin; do
+for site in client admin; do
   # API на том же адресе, что и сайт (Caddy проксирует /api/*), поэтому API_URL пустой.
   API_URL= CLIENT_URL="https://$CLIENT_HOST/" DEMO=false ./build.sh "$site"
 done
 
 if [ -n "${TEST_CLIENT_HOST:-}" ]; then
-  for site in client kassa admin; do
+  for site in client admin; do
     OUT_DIR=dist/test API_URL= CLIENT_URL="https://$TEST_CLIENT_HOST/" DEMO=true ./build.sh "$site"
   done
 fi

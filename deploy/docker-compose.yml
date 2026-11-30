@@ -48,11 +48,9 @@ services:
       - "${HTTPS_PORT:-443}:443/udp"
     environment:
       CLIENT_HOST: ${CLIENT_HOST:?заполните deploy/.env}
-      KASSA_HOST: ${KASSA_HOST:?заполните deploy/.env}
       ADMIN_HOST: ${ADMIN_HOST:?заполните deploy/.env}
       # Без тестового стенда эти адреса никуда не ведут: .localhost снаружи не открыть.
       TEST_CLIENT_HOST: ${TEST_CLIENT_HOST:-test-client.localhost}
-      TEST_KASSA_HOST: ${TEST_KASSA_HOST:-test-kassa.localhost}
       TEST_ADMIN_HOST: ${TEST_ADMIN_HOST:-test-admin.localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
