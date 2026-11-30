@@ -131,7 +131,7 @@ function card(a) {
         ${a.entry ? `<span class="tag pink">${esc(a.entry)}</span>` : ''}
         ${a.souvenir ? '<span class="tag issued">Сувенир</span>' : ''}
         ${a.returned ? '<span class="tag disqualified">Возврат</span>' : ''}</h3>
-      <div class="meta"><span>${date}</span>${a.name ? `<b>${esc(a.name)}</b>` : ''}<span>${esc(a.phone)}</span>${a.station ? `<span>QR АЗС №${esc(a.station)}</span>` : ''}${a.receipt_sum ? `<span>${esc(a.receipt_sum)} сом</span>` : ''}</div>
+      <div class="meta"><span>${date}</span>${a.name ? `<span><b>${esc(a.name)}</b></span>` : ''}<span>${esc(a.phone)}</span>${a.station ? `<span>QR АЗС №${esc(a.station)}</span>` : ''}${a.receipt_sum ? `<span>${esc(a.receipt_sum)} сом</span>` : ''}</div>
       ${issued && a.souvenir ? `<div class="meta">Игрушка выдана ${issued}${a.issued_station ? ` на АЗС №${esc(a.issued_station)}` : ''}</div>` : ''}
       ${a.reason ? `<div class="meta">Причина: ${esc(a.reason)}</div>` : ''}
 
