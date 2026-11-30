@@ -300,7 +300,7 @@ input::placeholder { color: #8BA3B6; }
 
 /* экран клиента после регистрации */
 .ticket { text-align: center; padding-top: 30px; }
-.ticket h2 { font-size: clamp(30px, 8vw, 40px); margin: 6px 0 8px; line-height: 1.05; }
+.ticket h2 { font-size: clamp(24px, 7vw, 40px); margin: 6px 0 8px; line-height: 1.05; }
 .ticket p { margin: 0 auto; max-width: 26em; }
 .ticket .finish-car { width: 240px; margin: 0 auto; display: block; }
 .ticket .finish-car img { width: 100%; height: auto; filter: drop-shadow(0 14px 14px rgba(0,58,112,.3)); }
